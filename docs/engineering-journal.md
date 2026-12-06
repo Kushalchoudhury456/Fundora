@@ -27,6 +27,20 @@ simultaneous requests could both observe four active assignments and both insert
 approach serializes capacity-changing work on the reviewer row within a transaction. It is not
 implemented or verified against the actual Neon adapter yet (DEC-011).
 
+## Separating assignment completion from removal
+
+When reviewing the schema lifecycle, I identified that `removedAt` alone could not distinguish a
+completed assignment from one that had been removed. That distinction matters because a completed
+assignment must stop consuming one of the reviewer's five active slots, while its episode and
+review history must remain preserved. I directed the schema refinement to add optional
+`completedAt`, keeping `removedAt` as a separate event.
+
+An assignment is now defined as active only when both `removedAt` and `completedAt` are null. The
+partial unique index must use both conditions so a completed episode no longer blocks a later
+active episode. Completing a review and marking its corresponding assignment episode complete
+must be atomic in one transaction. The schema documents these requirements, but the SQL safeguards
+and application transaction are still pending; neither has been implemented or tested.
+
 ## Prisma schema progress
 
 The eight approved models and five enums are now represented in `prisma/schema.prisma`. The

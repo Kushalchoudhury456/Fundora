@@ -43,15 +43,19 @@ and `(archivedAt, status)`.
 ### `ReviewerAssignmentEpisode`
 
 `id UUID`, `applicationId UUID`, `reviewerId UUID`, `assignedById UUID`, `dueDate DATE`,
-`dueDateRevision INT` default `1`, `assignedAt TIMESTAMPTZ`, nullable `removedAt TIMESTAMPTZ`.
+`dueDateRevision INT` default `1`, `assignedAt TIMESTAMPTZ`, nullable `removedAt TIMESTAMPTZ`,
+and nullable `completedAt TIMESTAMPTZ`.
 
 Relations to application, reviewer, assigning PO, alert dismissals, and timeline events. A new
-episode records reassignment; removal timestamps the old episode. The review remains unique by
-application/reviewer rather than being recreated per episode.
+episode records reassignment; removal and completion are distinct lifecycle events, and neither
+deletes the episode. An active assignment is one where `removedAt IS NULL AND completedAt IS NULL`.
+Completed episodes no longer count toward the five-active-assignment limit, but remain in history.
+The review remains unique by application/reviewer rather than being recreated per episode.
 
-Indexes: `(reviewerId, removedAt)`, `applicationId`, `(dueDate, removedAt)`. A partial unique
-index on `(applicationId, reviewerId) WHERE removedAt IS NULL` is **not** in the Prisma schema;
-it requires custom SQL.
+Indexes: `(reviewerId, removedAt, completedAt)`, `applicationId`, and
+`(dueDate, removedAt, completedAt)`. A partial unique index on
+`(applicationId, reviewerId) WHERE removedAt IS NULL AND completedAt IS NULL` is **not** in the
+Prisma schema; it requires custom SQL.
 
 ### `Review`
 
@@ -92,8 +96,8 @@ No `InAppNotification` model is present; its delivery mechanism remains proposed
 
 - `User` (PO) 1-to-many owned applications and assigned/decided records; `FundingRound`
   1-to-many applications.
-- Application and reviewer have many assignment episodes over time, but at most one current
-  episode; a partial unique SQL index is pending.
+- Application and reviewer have many assignment episodes over time, but at most one active
+  episode (`removedAt IS NULL AND completedAt IS NULL`); a partial unique SQL index is pending.
 - Application and reviewer have at most one review and one conflict declaration, each protected
   by a Prisma unique constraint.
 - Applications have many timeline events; events reference one actor and optionally an assignment
@@ -110,7 +114,11 @@ and dismissal key; ordinary indexes; assignment history and due-date revision fi
 
 **Requires custom SQL before production use:**
 
-- Partial unique index for one unremoved assignment episode per application/reviewer.
+- Partial unique index for one active assignment episode per application/reviewer, using both
+  `removedAt IS NULL` and `completedAt IS NULL`.
+- A check constraint preventing an episode from being both completed and removed.
+- A trigger preventing due-date changes or removal after completion, and preventing hard deletion
+  of assignment episodes so history is preserved.
 - Score `CHECK` constraints for each non-null score being between 1 and 5.
 - Completion check requiring all scores, nonblank comments, and `completedAt` for completed
   reviews.
@@ -121,10 +129,12 @@ and dismissal key; ordinary indexes; assignment history and due-date revision fi
 - Optional checks for positive due-date revisions and nonblank conflict reasons.
 
 **Requires application transactions and server validation:** five-active-assignment limit and
-reviewer-row locking; COI blocking/removal and access revocation; three-completed-review decision
-gate; legal lifecycle transitions; role/record-level authorization; incrementing the due-date
-revision on an actual date change; review-completion field validation; timeline event payload
-validation.
+reviewer-row locking, counting only episodes with both lifecycle timestamps null; atomic completion
+of a review and its corresponding assignment episode; COI blocking/removal and access revocation;
+three-completed-review decision gate; legal lifecycle transitions; role/record-level authorization;
+incrementing the due-date revision on an actual date change; review-completion field validation;
+timeline event payload validation. Review completion and setting the assignment episode's
+`completedAt` must occur in the same transaction so neither can persist alone.
 
 ## Validation and remaining work
 
