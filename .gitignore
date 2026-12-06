@@ -49,3 +49,5 @@ Thumbs.db
 # Private keys
 *.pem
 *.key
+
+/src/generated/prisma
