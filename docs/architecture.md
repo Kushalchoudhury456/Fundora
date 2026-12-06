@@ -24,8 +24,8 @@ This is the intended design, not an implemented request path:
    derives the actor from the session rather than trusting client-supplied identity.
 3. In a Prisma interactive transaction, the handler locks the reviewer row with PostgreSQL
    `SELECT ... FOR UPDATE`.
-4. It checks conflicts, duplicate/current assignment, and the active-assignment count. Archived
-   applications count under DEC-002.
+4. It checks conflicts, duplicate/current assignment, and counts only assignment episodes where
+   `removedAt IS NULL AND completedAt IS NULL`. Archived applications count under DEC-002.
 5. If allowed, it creates an assignment episode and appends the timeline event atomically.
 6. It returns a specific result for the UI to display.
 
@@ -51,13 +51,15 @@ adapter. The partial unique index is also pending custom SQL.
 ## Accepted behavior and pending safeguards
 
 - **Archive (DEC-002, DEC-012):** archive hides applications from general default views, but does
-  not cancel assignments. Reviewers retain access to their existing assigned work; archived
-  assignments count toward capacity and can appear as Archived overdue alerts.
+  not cancel assignments. Reviewers retain access to their existing assigned work; active,
+  incomplete archived assignments count toward capacity and can appear as Archived overdue alerts.
 - **Conflict (DEC-001):** a conflict removes an incomplete assignment, preserves the episode and
   draft, blocks reviewer access, and notifies the PO. The notification delivery mechanism remains
   undecided; no notification model or delivery code exists.
 - **Assignment history (DEC-004):** each assignment period is a separate episode; one review
-  exists per application/reviewer pair.
+  exists per application/reviewer pair. Removal and completion are separate events. Completion
+  sets `completedAt`, releases capacity, and preserves the episode; removal sets `removedAt`.
+  An assignment is active only when both fields are null.
 - **Alert dismissal (DEC-006):** dismissal is per PO and applies to one due-date revision.
 - **Decision (DEC-007, DEC-015):** store Funded/Rejected, deciding PO, timestamp, and optional
   rationale; require three completed reviews before the Decided transition.
@@ -65,6 +67,9 @@ adapter. The partial unique index is also pending custom SQL.
   record access. Hiding UI controls alone is insufficient. PO ownership scope remains Proposed
   under DEC-003.
 
-PostgreSQL triggers for completed-review immutability and append-only timeline behavior, score and
-decision checks, and the partial assignment index still require SQL migrations. No migrations,
-routes, authentication, UI, or integration tests have been completed.
+PostgreSQL triggers for completed-review immutability, completed-assignment due-date/removal
+protection, assignment-history retention, and append-only timeline behavior; score and decision
+checks; and the partial assignment index with both lifecycle predicates still require SQL
+migrations. Review completion and setting the corresponding assignment episode's `completedAt`
+must be atomic in one application transaction. No migrations, routes, authentication, UI, or
+integration tests have been completed.

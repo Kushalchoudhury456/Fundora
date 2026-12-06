@@ -1,61 +1,65 @@
-# AI-assisted development notes
+# AI-assisted development record
 
-I set the direction for Fundora: I defined the assignment priorities, raised product ideas,
-compared options, and decided which requirements and proposals to accept. The AI agent helped me
-explore technical trade-offs, translate approved choices into implementation and documentation,
-and verify specific work. These are selected examples of that collaboration, not a transcript.
+I set the direction for Fundora: I defined the assignment priorities, raised product and
+engineering questions, chose which proposals to accept, and reviewed the resulting work. The AI
+agent helped me explore alternatives, implement the approved Prisma schema, refine documentation,
+and run requested validation. This is a concise record of significant instructions and outcomes,
+not a transcript or a claim that work was done independently.
 
-## Turning the assignment into a product and plan
+## Understand the assignment before implementation
 
-I wanted to understand the real grant-review workflow before building features. I identified the
-ten mandatory requirements as the scope to prioritize before optional enhancements, and asked for
-practical user journeys, technical implications, and a time-bounded development plan. The AI agent
-helped explain how the requirements connect and surfaced questions to resolve. I used that
-exploration to guide subsequent design discussions; the assignment requirements remained the
-baseline.
+I asked for a product-oriented explanation of the grant-review problem, realistic user journeys,
+all ten mandatory requirements, technical trade-offs, and a development roadmap before coding.
+My intended outcome was to understand and prioritize the required workflow rather than start with
+optional features. The AI agent helped connect the requirements to real roles and operations; I
+kept the ten assignment goals as the baseline.
 
-## Choosing data and authorization safeguards
+## Make and review product and data decisions
 
-I raised data-integrity and access-control concerns rather than treating this as basic CRUD. I
-directed that protected operations and business rules be enforced server-side, not trusted to the
-browser or direct client-to-database access. I also asked to preserve assignment history across
-removal and reassignment without creating duplicate reviews, and to make completed reviews
-immutable.
+I asked the AI agent to compare alternatives for assignment capacity, conflicts, application
+archiving, review immutability, decision thresholds, and alert dismissal before approving a
+design. I directed that assignment episodes remain separate from reviews so reassignment preserves
+history and an eligible draft can resume without creating a second review. I also required
+server-side authorization and business-rule enforcement. I accepted a reviewer-row lock inside a
+transaction for the five-active-assignment limit instead of relying on count-then-insert alone;
+testing that approach with the actual Neon adapter remains pending.
 
-The AI agent compared schema, SQL, and transactional approaches, including the concurrency risk in
-a simple count-then-insert capacity check. I accepted a separate assignment-episode model, one
-review per application/reviewer, database safeguards requiring custom SQL, and a reviewer-row
-lock strategy whose Neon behavior still needs integration testing. These choices and their
-statuses are recorded in [decisions.md](decisions.md).
+I reviewed the archive-policy ambiguity between the README and implementation plan before
+accepting DEC-002: archiving hides an application from default views but does not cancel its
+assignments; incomplete archived work still counts toward capacity and overdue alerts. I chose
+per-Program-Officer alert dismissals tied to a due-date revision, and accepted database safeguards
+for completed reviews and the append-only timeline. For a conflict declared after assignment, I
+accepted removing the incomplete assignment while preserving its episode and draft, blocking
+reviewer access, and notifying the Program Officer without changing a completed review. The
+accepted choices, rejected alternatives, and pending verification are recorded in
+[decisions.md](decisions.md).
 
-## Defining archive and alert behavior
+## Direct corrections and scope
 
-I decided that archiving would hide applications from default views without cancelling
-assignments. Existing archived work would still count toward reviewer capacity and overdue
-alerts, with alerts clearly labelled Archived. I also chose per-Program-Officer dismissals tied to
-a due-date revision, so a changed due date can make an alert eligible to reappear.
+When I noticed the original decision template had been replaced, I asked for its required prompts
+to be restored rather than guessed at. I also asked that no reversed decision be invented; none
+has occurred. Later, I identified that assignment completion and removal needed separate lifecycle
+fields: a completed assignment must release reviewer capacity without deleting its history. I
+directed the schema refinement to add `completedAt`, retain `removedAt`, and define active work
+using both timestamps. I then requested Prisma formatting and validation again; both succeeded.
+The corresponding SQL and application safeguards remain pending.
 
-The AI agent helped trace how these policies affect assignment episodes, due dates, and alert
-dismissals, then updated the design records at my direction. DEC-002 and the related decisions
-document the accepted behavior; implementation and end-to-end testing remain pending.
+## Direct the schema implementation and verification
 
-## Directing implementation and documentation
+After reviewing the design, I asked for only the eight approved Prisma models, with the existing
+Prisma 7 generator and configuration preserved, and no migration or database access. The AI agent
+implemented and formatted the schema. I requested the exact formatter and validator commands;
+both succeeded. This validates Prisma schema structure only, not migrations, application
+workflows, custom SQL, or Neon concurrency behavior.
 
-After reviewing and approving the database design, I asked the AI agent to implement only the
-eight approved Prisma models, preserve the Prisma 7 configuration, and avoid migrations or
-database access. The agent implemented and formatted the schema. The commands
-`npx prisma format --config prisma7.config.ts` and
-`npx prisma validate --config prisma7.config.ts` succeeded. This verifies schema formatting and
-validation only—not migrations, application workflows, or Neon concurrency behavior.
+## Document and review project progress
 
-I also directed a careful Git workflow: inspect the candidate files, stage the intended project
-contents, review status and staged checks, and commit only after reviewing them. I want to keep
-future changes incremental and reviewable. Throughout development, I have asked for documentation
-to preserve assignment requirements, explain decisions and trade-offs, and distinguish accepted
-choices from proposals and verified implementation.
+I asked for documentation that explains decisions and trade-offs, distinguishes accepted choices
+from proposals, and records actual progress without overstating implementation. For Git, I
+requested inspection and review of the intended staged files and checks before the initial commit.
+I want future commits to be incremental, but this record does not claim that later commits have
+occurred.
 
-## Keeping this record honest
-
-These entries summarize meaningful interactions; they are not verbatim prompts. I will add a
-correction or reversed decision only if it genuinely occurs, with the original issue and outcome
-recorded accurately. No decision reversal has occurred yet; see [decisions.md](decisions.md).
+These summaries reflect significant instructions and corrections, not verbatim prompts. They
+preserve both my project direction and the AI agent's technical assistance. Implementation and
+verification status is stated only where there is evidence.

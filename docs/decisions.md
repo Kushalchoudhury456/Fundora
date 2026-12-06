@@ -9,6 +9,11 @@ No decision has actually been reversed yet. Do not invent a reversal; record one
 decision is later reconsidered and reversed. The assignment's genuine-reversal requirement remains
 outstanding.
 
+**Status note:** Accepted means the product or engineering choice was approved; it does not mean
+the behavior is implemented or verified. The eight-model Prisma schema has been implemented,
+formatted, and validated. Custom SQL safeguards, migrations, application workflows, and runtime
+verification remain pending unless an entry says otherwise.
+
 ## Decision 1 — DEC-001 — Handling a conflict declared after assignment
 
 - **Status:** Accepted (implementation pending; not verified)
@@ -45,7 +50,7 @@ outstanding.
 
 ## Decision 2 — DEC-002 — Archiving does not cancel assignments
 
-- **Status:** Accepted
+- **Status:** Accepted (implementation pending; not verified)
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** The assignment distinguishes archiving an application from
   destroying its review history, but does not state that archiving cancels assignments. It also
@@ -68,7 +73,7 @@ outstanding.
   2. Treat archive as cancellation; exclude its assignments from capacity and alerts, or remove
      those assignments automatically.
 - **Chosen:** Archiving hides an application from default views but does not cancel its
-  assignments. Incomplete assignments on archived applications continue counting toward the
+  assignments. Active, incomplete assignments on archived applications continue counting toward the
   reviewer's five-active-assignment limit and continue appearing in Program Officer overdue
   alerts. Label those alerts **Archived**. Completing or explicitly removing an assignment removes
   its overdue alert. A changed due date must allow an alert to reappear when that new due date
@@ -96,11 +101,11 @@ outstanding.
 - **Affected files:** This decision record, [architecture.md](architecture.md), and
   [schema.md](schema.md) document the accepted policy. Application code and migrations have not
   been changed.
-- **Verification plan:** With an archived application and an incomplete assignment, verify that
-  the assignment still consumes capacity and appears as an Archived overdue alert after its due
+- **Verification plan:** With an archived application and an active, incomplete assignment, verify
+  that the assignment still consumes capacity and appears as an Archived overdue alert after its due
   date. Verify completion and explicit removal clear the alert. Dismiss an alert, change its due
   date, and verify it returns when the new deadline passes. These tests have **not** been run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-002-archiving-is-not-cancellation).
+- **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision 3 — DEC-003 — Program Officer application visibility
 
@@ -113,7 +118,7 @@ outstanding.
 
 ## Decision 4 — DEC-004 — Assignment episodes and review records
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted (schema implemented and validated; SQL/runtime behavior pending)
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** The same reviewer may be removed and later reassigned, while only one
   review may exist for that reviewer/application pair and an eligible draft must be resumable.
@@ -123,21 +128,30 @@ outstanding.
   review for every assignment. (3) Keep assignment episodes as history and one review per
   application/reviewer.
 - **Chose:** Use separate assignment episodes and review records. Removal timestamps an episode;
-  reassignment creates a new episode. The review is unique on `(applicationId, reviewerId)`, so a
-  draft remains one record and can resume after valid reassignment.
+  reassignment creates a new episode. Completion sets a separate `completedAt`; it does not set
+  `removedAt` or delete the episode. An episode is active only when both `removedAt IS NULL` and
+  `completedAt IS NULL`. The review is unique on `(applicationId, reviewerId)`, so a draft remains
+  one record and can resume after valid reassignment.
 - **Rejected:** Overwriting prior assignment details and creating a second review on reassignment.
 - **Why:** Assignment responsibility and assessment content have different lifecycles. Keeping
   them separate preserves due dates/removals while enforcing the one-review requirement.
-- **Trade-offs and risks:** Active assignment uniqueness needs a PostgreSQL partial unique index;
-  historical episode and review queries require joining on application/reviewer identity. A draft
-  must not be editable unless the reviewer again has an eligible active assignment.
-- **Implementation implications:** Add an assignment episode table with nullable `removedAt`, a
-  partial unique index for one unremoved application/reviewer pair, and a review unique constraint
-  on the pair. The partial index may need a hand-authored SQL migration.
+- **Trade-offs and risks:** Active assignment uniqueness needs a PostgreSQL partial unique index
+  using both lifecycle conditions; historical episode and review queries require joining on
+  application/reviewer identity. A completed episode releases reviewer capacity but remains in
+  history. A draft must not be editable unless the reviewer again has an eligible active assignment.
+- **Implementation implications:** Add an assignment episode table with nullable `removedAt` and
+  `completedAt`, a partial unique index on `(applicationId, reviewerId)` where both
+  `removedAt IS NULL` and `completedAt IS NULL`, and a review unique constraint on the pair.
+  Completing the review and setting its episode's `completedAt` must be atomic. Custom SQL must
+  prevent a completed episode from later being removed or having its due date changed, and must
+  preserve episode history against hard deletion.
 - **Verification plan:** Remove/reassign a reviewer and confirm both episodes remain, the same
-  draft resumes, only one review exists, and two active episodes cannot be created. Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-001-model-records-by-their-lifecycle)
-  and [engineering-journal.md](engineering-journal.md#ej-004-constraints-and-transactions-solve-different-problems).
+  draft resumes, only one review exists, and two active episodes cannot be created. Confirm a
+  completed episode releases capacity but remains in history, and its due date and lifecycle
+  cannot later be changed. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#from-workflow-requirements-to-data-model),
+  [engineering-journal.md](engineering-journal.md#separating-assignment-completion-from-removal),
+  and [engineering-journal.md](engineering-journal.md#integrity-that-a-schema-does-not-provide-by-itself).
 
 ## Decision 5 — DEC-005 — Visibility of completed reviews
 
@@ -173,7 +187,7 @@ outstanding.
   DEC-002.
 - **Verification plan:** Test independent PO dismissals, same-revision dismissal, changed date,
   changed-back date, completion, removal, and archived overdue assignments. Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-007-a-changed-deadline-is-a-new-alert-generation).
+- **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision 7 — DEC-007 — Funding decision fields
 
@@ -196,7 +210,7 @@ outstanding.
   when entering `DECIDED`; clear or reject inconsistent decision data on non-decided records.
 - **Verification plan:** Test both outcomes, optional rationale, missing outcome rejection,
   deciding PO attribution, and the three-review threshold. Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-006-exact-money-and-json-number-handling-are-separate-concerns).
+- **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision 8 — DEC-008 — Bulk assignment due date
 
@@ -235,9 +249,10 @@ outstanding.
   transaction. (3) Serializable transactions with bounded retries. (4) External distributed lock.
 - **Chose:** In an interactive Prisma transaction, lock the target reviewer row using PostgreSQL
   `SELECT ... FOR UPDATE`, then check conflict, duplicate/current assignment, and active count
-  before inserting the episode and timeline event. Assignment creation and conflict declaration
-  use the same reviewer lock. This choice is accepted subject to integration testing with the
-  project's actual Neon adapter.
+  before inserting the episode and timeline event. The active count includes only episodes where
+  both `removedAt IS NULL` and `completedAt IS NULL`. Assignment creation and conflict
+  declaration use the same reviewer lock. This choice is accepted subject to integration testing
+  with the project's actual Neon adapter.
 - **Rejected:** Unlocked count-then-insert and an external lock service. Serializable isolation
   remains an alternative if the adapter/locking test fails or transaction contention warrants it.
 - **Why:** The database remains the source of truth, and requests for one reviewer serialize
@@ -253,8 +268,9 @@ outstanding.
   errors explicitly; surface unexpected failures.
 - **Verification plan:** Against PostgreSQL through the actual Neon adapter, run concurrent
   attempts at four and five active assignments, duplicate attempts, assignment-vs-conflict races,
-  and bulk-plus-single assignment. Verify final counts never exceed five. Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-003-a-transaction-is-not-automatically-a-concurrency-guard).
+  and bulk-plus-single assignment. Verify completed and removed episodes do not count and the
+  active count never exceeds five. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#integrity-that-a-schema-does-not-provide-by-itself).
 
 ## Decision 12 — DEC-012 — Reviewer access to archived assignments
 
@@ -268,7 +284,7 @@ outstanding.
   assigned archived applications available in the reviewer's assignment workflow while hiding
   them from default application browsing.
 - **Chose:** Reviewers can continue completing existing assignments on archived applications.
-  Archived work counts toward capacity and overdue alerts as required by DEC-002.
+  Active, incomplete archived work counts toward capacity and overdue alerts as required by DEC-002.
 - **Rejected:** Treating archive as a barrier to existing review work.
 - **Why:** Archive is not cancellation under DEC-002; retaining reviewer access lets the reviewer
   complete work and release capacity rather than leaving an inaccessible active assignment.
@@ -281,7 +297,7 @@ outstanding.
 - **Verification plan:** Verify archived assigned work remains openable and reviewable, appears
   with an Archived label, counts toward capacity, and stops counting/alerting when completed or
   explicitly removed. Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-002-archiving-is-not-cancellation).
+- **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision 13 — DEC-013 — Draft completeness and completion validation
 
@@ -306,7 +322,7 @@ outstanding.
 - **Verification plan:** Test partial draft save/resume, invalid score values, completion with
   missing fields/comments, successful completion, and attempted update/delete after completion.
   Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-005-completed-data-needs-a-durable-immutability-boundary).
+- **Learning:** See [engineering-journal.md](engineering-journal.md#integrity-that-a-schema-does-not-provide-by-itself).
 
 ## Decision 14 — DEC-014 — Database protection for immutable records
 
@@ -329,7 +345,7 @@ outstanding.
   append-only and preserve foreign-key targets for history.
 - **Verification plan:** Attempt update/delete directly through the database test connection for
   timeline rows and completed reviews; verify rejection, while draft completion succeeds. Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-005-completed-data-needs-a-durable-immutability-boundary).
+- **Learning:** See [engineering-journal.md](engineering-journal.md#integrity-that-a-schema-does-not-provide-by-itself).
 
 ## Decision 15 — DEC-015 — Transactional decision threshold
 
@@ -357,7 +373,7 @@ outstanding.
 - **Verification plan:** Reject at zero, one, and two completed reviews; allow at three; race
   review completion with decision attempts; verify failure leaves status and timeline unchanged.
   Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-008-cross-row-decision-rules-need-serialized-checks).
+- **Learning:** See [engineering-journal.md](engineering-journal.md#integrity-that-a-schema-does-not-provide-by-itself).
 
 ## Decision 16 — DEC-016 — Server-side RBAC and record-level authorization
 
@@ -384,7 +400,7 @@ outstanding.
   denied. PO ownership scope remains DEC-003 Proposed.
 - **Verification plan:** Test each role against permitted and forbidden server actions, guessed
   application IDs, removed assignments, and conflicted assignments. Not run.
-- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-009-ui-visibility-is-not-authorization).
+- **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision status register
 
@@ -410,5 +426,8 @@ Accepted means approved by the user, not implemented or verified.
 | DEC-015 | Transactional three-review decision threshold | Accepted |
 | DEC-016 | Server-side RBAC and record-level authorization | Accepted |
 
-No implementation or verification is claimed for these accepted decisions. No decision has
-actually been reversed yet; the assignment's genuine-reversal requirement remains outstanding.
+The decisions above record accepted behavior, not end-to-end implementation. The Prisma schema has
+been implemented, formatted, and validated; these checks do not apply migrations or verify custom
+SQL, application workflows, or concurrency against Neon. Verification plans marked “Not run”
+remain pending. No decision has actually been reversed yet; the assignment's genuine-reversal
+requirement remains outstanding.

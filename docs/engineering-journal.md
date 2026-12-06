@@ -18,14 +18,16 @@ This is captured in DEC-004.
 ## Integrity that a schema does not provide by itself
 
 Prisma models can express relations, uniqueness, scalar types, and ordinary indexes, but several
-requirements need more than a valid schema. The one-active-episode rule uses a PostgreSQL partial
-unique index; score bounds and completion shape need checks; completed-review immutability and an
-append-only timeline need triggers.
+requirements need more than a valid schema. An assignment episode is active only when
+`removedAt IS NULL AND completedAt IS NULL`; enforcing one active episode per application/reviewer
+requires a PostgreSQL partial unique index using both conditions. Score bounds and completion
+shape need checks; completed-review immutability and an append-only timeline need triggers.
 
 The five-active-assignment limit is a concurrency problem, not a count query alone: two
 simultaneous requests could both observe four active assignments and both insert. The accepted
-approach serializes capacity-changing work on the reviewer row within a transaction. It is not
-implemented or verified against the actual Neon adapter yet (DEC-011).
+approach serializes capacity-changing work on the reviewer row within a transaction, counting only
+episodes with both lifecycle timestamps null. It is not implemented or verified against the actual
+Neon adapter yet (DEC-011).
 
 ## Separating assignment completion from removal
 
@@ -38,7 +40,9 @@ review history must remain preserved. I directed the schema refinement to add op
 An assignment is now defined as active only when both `removedAt` and `completedAt` are null. The
 partial unique index must use both conditions so a completed episode no longer blocks a later
 active episode. Completing a review and marking its corresponding assignment episode complete
-must be atomic in one transaction. The schema documents these requirements, but the SQL safeguards
+must be atomic in one transaction. Custom SQL must also prevent both lifecycle timestamps from
+being set together, prevent changing a completed episode's due date or removing it, and prevent
+hard deletion of episode history. The schema documents these requirements, but the SQL safeguards
 and application transaction are still pending; neither has been implemented or tested.
 
 ## Prisma schema progress
