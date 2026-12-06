@@ -53,3 +53,13 @@ Thumbs.db
 /src/generated/prisma
 
 docs/implementation-plan.docx
+
+# Local AI agent tooling
+.agents/
+.claude/
+.windsurf/
+skills-lock.json
+
+# Local generated reports and optional templates
+audit-report.json
+docs/creativity-log.md
