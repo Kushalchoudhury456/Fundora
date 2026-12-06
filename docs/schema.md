@@ -1,54 +1,141 @@
-# Schema
+# Database schema
 
-Answer each of these, in your own words.
+`prisma/schema.prisma` now contains the eight approved models and validates with Prisma 7.10.1.
+This is a Prisma schema, not an applied database schema: there are no migrations or database
+changes yet. Accepted product choices are in [decisions.md](decisions.md); pending behavior and
+workflow code are summarized in [architecture.md](architecture.md).
 
-- Table by table: what columns and types does each one have?
-- Which relationships are one-to-many, and which are many-to-many?
-- Which constraints are enforced by the database, and which by application code — and why did you draw the line there?
-- What did you deliberately denormalise?
-- What would break first if this had 100x the data?
+## Implemented Prisma enums and models
 
-## Accepted product invariant — DEC-002 (implementation pending)
+### Enums
 
-Archiving does not cancel assignments or alter review records. An incomplete assignment continues
-to count toward the five-active-assignment limit and can become overdue even when its application
-is archived. The overdue-alert query must not filter out archived applications; the UI obtains
-the application archive state to label the alert **Archived**. A completed or explicitly removed
-assignment is no longer eligible for an overdue alert.
+- `UserRole`: `PROGRAM_OFFICER`, `REVIEWER`.
+- `ApplicationStatus`: `SUBMITTED`, `ASSIGNED`, `UNDER_REVIEW`, `DECIDED`.
+- `ReviewStatus`: `DRAFT`, `COMPLETED`.
+- `DecisionOutcome`: `FUNDED`, `REJECTED`.
+- `TimelineEventType`: `APPLICATION_CREATED`, `STATUS_CHANGED`, `REVIEWER_ASSIGNED`,
+  `REVIEWER_REMOVED`, `COMMENT`, `CONFLICT_DECLARED`.
 
-This is an accepted behavior, not a finalized physical schema, migration, or tested
-implementation. See [DEC-002](decisions.md#dec-002--archiving-does-not-cancel-assignments).
+### `User`
 
-## Proposed schema implications — not yet accepted
+`id UUID`, unique `email VARCHAR(320)`, `passwordHash TEXT`, `displayName TEXT`, `role
+UserRole`, `createdAt TIMESTAMPTZ`. Relations distinguish owned applications, decisions,
+reviewer/assigner assignment roles, reviews, conflicts, timeline actors, and alert dismissals.
+Hard deletes are restricted by referencing relations.
 
-The following is a candidate representation for review; DEC-002 does not accept these unrelated
-schema and alert-dismissal choices:
+### `FundingRound`
 
-- **ReviewerAssignmentEpisode:** `id`, `application_id`, `reviewer_id`, `assigned_by_id`,
-  `due_date`, `assigned_at`, and nullable `removed_at`. Each reassignment after removal creates
-  another episode, preserving the earlier one.
-- **Review:** `id`, `application_id`, `reviewer_id`, criterion scores, comments, draft/completed
-  state, and completion time. A database unique constraint on
-  `(application_id, reviewer_id)` prevents a second review when a reviewer is reassigned. A draft
-  remains associated with that application/reviewer and can be resumed after a valid new
-  assignment.
-- A partial unique index on `(application_id, reviewer_id)` for assignment episodes where
-  `removed_at IS NULL` is one candidate way to prevent duplicate current assignments while
-  retaining removed episodes. Prisma may require this index to be expressed in a SQL migration.
-- The candidate active-cap query counts episodes that are not removed and do not have a
-  completed review. It deliberately does not exclude archived applications.
-- The candidate overdue query requires an unremoved assignment episode, no completed review, and
-  a due date before the applicable current date. It deliberately does not exclude archived
-  applications; the query returns archive state for the UI label.
-- **AlertDismissal:** if per-PO dismissal is selected, a candidate record has
-  `assignment_episode_id`, `program_officer_id`, `dismissed_due_date_revision`, and
-  `dismissed_at`. One possible uniqueness rule is one current dismissal per
-  `(assignment_episode_id, program_officer_id)`.
-- A `due_date_revision` on the assignment episode, incremented whenever its due date actually
-  changes, would let a dismissal apply only to the deadline generation it dismissed. This also
-  handles a due date changing back to a previously used date. The implementation-plan DOCX
-  instead proposes matching `dismissed_for_due_date` to the current date; that is simpler but
-  does not distinguish repeated uses of the same date. The revision approach is a technical
-  proposal, not an accepted decision.
+`id UUID`, unique `name TEXT`, `createdAt TIMESTAMPTZ`; one-to-many with `GrantApplication`.
 
-No schema, database constraint, or migration has been implemented or verified yet.
+### `GrantApplication`
+
+`id UUID`, `organizationName TEXT`, `contactEmail VARCHAR(320)`, `amountRequested
+NUMERIC(12,2)`, `submissionDate DATE`, `fundingRoundId UUID`, `ownerId UUID`, `status
+ApplicationStatus` default `SUBMITTED`, nullable `archivedAt TIMESTAMPTZ`, `createdAt` and
+`updatedAt TIMESTAMPTZ`, nullable `decisionOutcome`, `decidedAt`, `decidedById`, and
+`decisionRationale`.
+
+Relations: many-to-one round and owning PO; optional deciding PO; one-to-many assignment episodes,
+reviews, conflict declarations, and timeline events. Archive is a timestamp, not deletion.
+Indexes: `(fundingRoundId, status)`, `ownerId`, `submissionDate`, `amountRequested`, `status`,
+and `(archivedAt, status)`.
+
+### `ReviewerAssignmentEpisode`
+
+`id UUID`, `applicationId UUID`, `reviewerId UUID`, `assignedById UUID`, `dueDate DATE`,
+`dueDateRevision INT` default `1`, `assignedAt TIMESTAMPTZ`, nullable `removedAt TIMESTAMPTZ`.
+
+Relations to application, reviewer, assigning PO, alert dismissals, and timeline events. A new
+episode records reassignment; removal timestamps the old episode. The review remains unique by
+application/reviewer rather than being recreated per episode.
+
+Indexes: `(reviewerId, removedAt)`, `applicationId`, `(dueDate, removedAt)`. A partial unique
+index on `(applicationId, reviewerId) WHERE removedAt IS NULL` is **not** in the Prisma schema;
+it requires custom SQL.
+
+### `Review`
+
+`id UUID`, `applicationId UUID`, `reviewerId UUID`, nullable integer `impactScore`,
+`feasibilityScore`, `budgetJustificationScore`, nullable `comments TEXT`, `status ReviewStatus`
+default `DRAFT`, `createdAt`/`updatedAt TIMESTAMPTZ`, nullable `completedAt TIMESTAMPTZ`.
+
+Relations to application and reviewer. Unique `(applicationId, reviewerId)` prevents a second
+review across assignment episodes. Indexes `(applicationId, status)` and `(reviewerId, status)`.
+Drafts may be incomplete; completion requires three scores from 1–5 and nonblank written comments.
+Those checks and post-completion immutability are not implemented by Prisma schema alone.
+
+### `ConflictDeclaration`
+
+`id UUID`, `applicationId UUID`, `reviewerId UUID`, `reason TEXT`, `createdAt TIMESTAMPTZ`.
+Belongs to an application and reviewer. Unique `(applicationId, reviewerId)`; index `reviewerId`.
+Conflict blocking, removal of an incomplete assignment, draft preservation, and reviewer-access
+revocation require application logic and a transaction.
+
+### `TimelineEvent`
+
+`id UUID`, `applicationId UUID`, `actorId UUID`, nullable `assignmentEpisodeId UUID`,
+`eventType TimelineEventType`, nullable `payload JSONB`, `createdAt TIMESTAMPTZ`.
+Relations to application, actor, and optional assignment episode. Indexes
+`(applicationId, createdAt)` and `(actorId, createdAt)`. Append-only behavior requires a custom
+SQL trigger; event payload validation is application logic.
+
+### `AlertDismissal`
+
+`id UUID`, `assignmentEpisodeId UUID`, `programOfficerId UUID`, `dismissedRevision INT`,
+`dismissedAt TIMESTAMPTZ`. Relations to assignment episode and PO. Unique
+`(assignmentEpisodeId, programOfficerId, dismissedRevision)` and index
+`(programOfficerId, dismissedAt)`.
+
+No `InAppNotification` model is present; its delivery mechanism remains proposed.
+
+## Relationships and referential behavior
+
+- `User` (PO) 1-to-many owned applications and assigned/decided records; `FundingRound`
+  1-to-many applications.
+- Application and reviewer have many assignment episodes over time, but at most one current
+  episode; a partial unique SQL index is pending.
+- Application and reviewer have at most one review and one conflict declaration, each protected
+  by a Prisma unique constraint.
+- Applications have many timeline events; events reference one actor and optionally an assignment
+  episode.
+- Assignment episodes have many PO/revision-specific alert dismissals.
+- All explicit relations use `onDelete: Restrict` and `onUpdate: Cascade`, protecting historical
+  references from deletion.
+
+## Enforcement status
+
+**Represented in Prisma schema:** UUID primary keys; PostgreSQL `NUMERIC(12,2)`, `DATE`,
+`TIMESTAMPTZ`, and `JSONB`; enums; foreign keys; unique user email, review pair, conflict pair,
+and dismissal key; ordinary indexes; assignment history and due-date revision fields.
+
+**Requires custom SQL before production use:**
+
+- Partial unique index for one unremoved assignment episode per application/reviewer.
+- Score `CHECK` constraints for each non-null score being between 1 and 5.
+- Completion check requiring all scores, nonblank comments, and `completedAt` for completed
+  reviews.
+- Trigger rejecting updates/deletes to completed reviews while allowing draft completion.
+- Trigger rejecting updates/deletes to all timeline events.
+- Decision-field consistency check (a Decided application must have an outcome, timestamp, and
+  deciding PO; undecided applications must not).
+- Optional checks for positive due-date revisions and nonblank conflict reasons.
+
+**Requires application transactions and server validation:** five-active-assignment limit and
+reviewer-row locking; COI blocking/removal and access revocation; three-completed-review decision
+gate; legal lifecycle transitions; role/record-level authorization; incrementing the due-date
+revision on an actual date change; review-completion field validation; timeline event payload
+validation.
+
+## Validation and remaining work
+
+The Prisma schema was formatted and validated with:
+
+```text
+npx prisma format --config prisma7.config.ts
+npx prisma validate --config prisma7.config.ts
+```
+
+Both commands succeeded. This does not validate custom SQL, apply migrations, connect to Neon, or
+verify application behavior. No database or concurrency tests have been run. The reviewer-row
+lock still needs testing with the actual Neon adapter; the policy for whether zero requested
+amount is valid and the PO ownership visibility decision also remain unresolved.

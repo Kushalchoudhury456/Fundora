@@ -1,26 +1,70 @@
-# Architecture
+# Architecture and implementation status
 
-Answer each of these, in your own words, once the system has taken real shape.
+This describes the current project honestly: the Prisma schema is implemented and validated,
+while the application workflows and database safeguards are still pending. Accepted policies are
+recorded in [decisions.md](decisions.md).
 
-- What are the moving pieces, and how do they talk to each other?
-- Where does each piece run?
-- What is the request path for one representative user action, end to end?
-- What did you decide *not* to build, and why?
+## Current components
 
-## Accepted product policy — DEC-002 (implementation pending)
+- **Next.js App Router:** the project still displays the starter home page. Fundora screens,
+  server handlers, authentication, and business logic have not been implemented.
+- **Prisma ORM 7.10.1:** `prisma/schema.prisma` defines the eight approved models and relations.
+  The existing `prisma-client` generator, custom output path, PostgreSQL provider, and
+  `prisma7.config.ts` are preserved. Formatting and schema validation succeeded.
+- **Neon PostgreSQL:** the project is configured for PostgreSQL, but no migration has been
+  created or applied and no database operation has been run for this schema.
+- **Browser:** no Fundora UI or charting workflow is implemented yet.
 
-Archiving an application hides it from default views; it does not cancel or remove its
-assignments. An incomplete assignment on an archived application continues to count toward the
-reviewer's five-active-assignment limit. If it becomes overdue, it remains in Program Officer
-alerts and must be clearly labelled **Archived**. Completing or explicitly removing the
-assignment removes the overdue alert.
+## Target request flow: assigning a reviewer
 
-The alert and assignment-cap queries must therefore not exclude an assignment solely because its
-application is archived. A due-date change must permit the alert to reappear when the changed
-deadline becomes overdue. The exact dismissal scope remains **Proposed**; a due-date revision
-field is one proposed schema approach, described in [schema.md](schema.md).
+This is the intended design, not an implemented request path:
 
-This is an accepted product rule, not an implemented or tested behavior. The README's Goals 2, 5,
-and 10 define the relevant archive, active-assignment, and overdue-alert requirements. The
-implementation-plan DOCX proposes a non-archived-only alert query; DEC-002 records why that
-proposal was not selected.
+1. A signed-in Program Officer submits an application, reviewer, and due date.
+2. A server handler authenticates the session, checks the PO role, validates the request, and
+   derives the actor from the session rather than trusting client-supplied identity.
+3. In a Prisma interactive transaction, the handler locks the reviewer row with PostgreSQL
+   `SELECT ... FOR UPDATE`.
+4. It checks conflicts, duplicate/current assignment, and the active-assignment count. Archived
+   applications count under DEC-002.
+5. If allowed, it creates an assignment episode and appends the timeline event atomically.
+6. It returns a specific result for the UI to display.
+
+All assignment-creation and conflict-declaration paths must use the same reviewer lock. The
+five-assignment check is not implemented in the schema and is not yet tested with the actual Neon
+adapter. The partial unique index is also pending custom SQL.
+
+## Assignment coverage
+
+| Mandatory goal | Current state |
+|---|---|
+| 1. Authentication and server-side RBAC | `User` role schema exists; authentication and authorization code are not implemented. |
+| 2. Application CRUD, archive and restore | Application fields and archive timestamp exist in schema; CRUD and archive workflows are not implemented. |
+| 3. Reviews, scores, completion and COI | Review and conflict models exist; validation, conflict handling, review workflow and immutability trigger are pending. |
+| 4. Status lifecycle and three-review gate | Status/decision fields exist; transition logic and transactional review-count gate are pending. |
+| 5. Assignments, capacity and due dates | Assignment episode and due-date fields exist; assignment services, capacity transaction, and Neon test are pending. |
+| 6. Server-side search, filters, sorting and pagination | Some supporting indexes exist; query and UI behavior are not implemented. |
+| 7. Bulk assignment and CSV export | Supporting round, assignment and review models exist; bulk operation and export are not implemented. |
+| 8. Dashboard analytics | Data fields support planned metrics; aggregation and dashboard UI are not implemented. |
+| 9. Timeline and comments | Timeline event model exists; event-writing workflow and append-only trigger are pending. |
+| 10. Overdue alerts and dismissal | Due-date revision and dismissal models exist; alert query, badge, UI, and end-to-end behavior are pending. |
+
+## Accepted behavior and pending safeguards
+
+- **Archive (DEC-002, DEC-012):** archive hides applications from general default views, but does
+  not cancel assignments. Reviewers retain access to their existing assigned work; archived
+  assignments count toward capacity and can appear as Archived overdue alerts.
+- **Conflict (DEC-001):** a conflict removes an incomplete assignment, preserves the episode and
+  draft, blocks reviewer access, and notifies the PO. The notification delivery mechanism remains
+  undecided; no notification model or delivery code exists.
+- **Assignment history (DEC-004):** each assignment period is a separate episode; one review
+  exists per application/reviewer pair.
+- **Alert dismissal (DEC-006):** dismissal is per PO and applies to one due-date revision.
+- **Decision (DEC-007, DEC-015):** store Funded/Rejected, deciding PO, timestamp, and optional
+  rationale; require three completed reviews before the Decided transition.
+- **Authorization (DEC-016):** every future protected server operation must enforce role and
+  record access. Hiding UI controls alone is insufficient. PO ownership scope remains Proposed
+  under DEC-003.
+
+PostgreSQL triggers for completed-review immutability and append-only timeline behavior, score and
+decision checks, and the partial assignment index still require SQL migrations. No migrations,
+routes, authentication, UI, or integration tests have been completed.

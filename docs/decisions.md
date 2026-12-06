@@ -5,37 +5,45 @@ you picked one. At least five entries. For each: what you chose, what you reject
 one entry must be a decision you later reversed — say what changed your mind. It can be any entry
 below, not necessarily the last one; add a **Later reversed:** line to whichever one it is.
 
-## Decision 1
+No decision has actually been reversed yet. Do not invent a reversal; record one only if an accepted
+decision is later reconsidered and reversed. The assignment's genuine-reversal requirement remains
+outstanding.
 
-- **Chose:**
-- **Rejected:**
-- **Why:**
+## Decision 1 — DEC-001 — Handling a conflict declared after assignment
 
-## Decision 2
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** A reviewer can declare a conflict, and a conflicted reviewer can never
+  be assigned to that application. The assignment does not define what to do if the conflict is
+  declared after an assignment already exists.
+- **Question investigated:** How can the system stop conflicted review work without losing a draft
+  or rewriting completed work?
+- **Approaches considered:** (1) Block only future assignments and leave an existing assignment in
+  place. (2) Require a PO to remove it manually. (3) Automatically remove an incomplete assignment
+  while preserving its episode and draft.
+- **Chose:** On conflict declaration, atomically remove the reviewer's incomplete active
+  assignment, retain its assignment history and draft, prevent that reviewer from accessing the
+  application, and notify the PO. A completed review remains untouched and immutable.
+- **Rejected:** Leaving the assignment active or relying on a later manual cleanup; deleting the
+  assignment or draft; modifying a completed review.
+- **Why:** Conflict means the reviewer must stop participating. Automatic removal closes the
+  access and capacity loopholes immediately; retaining the episode and draft preserves history;
+  leaving completed evidence intact avoids rewriting a completed assessment.
+- **Trade-offs and risks:** A reviewer may already have seen or partially evaluated the
+  application. A completed conflicted review remains visible to authorized users and may affect a
+  decision; the PO must be notified and decide how to handle it. The notification delivery
+  mechanism is not yet selected; in-app notification is a candidate, while email is an optional
+  assignment stretch feature.
+- **Implementation implications:** Conflict creation and incomplete-assignment removal must be
+  atomic with their timeline events and PO notification. Reviewer read/write authorization must
+  require a current assignment and no conflict. Assignment creation and conflict declaration must
+  serialize on the reviewer row.
+- **Verification plan:** Test conflict declared before assignment, during an active assignment
+  with and without a draft, concurrently with assignment creation, and after review completion.
+  Verify draft/history retention, reviewer access revocation, PO notification, and no completed
+  review mutation. Not run.
 
-- **Chose:**
-- **Rejected:**
-- **Why:**
-
-## Decision 3
-
-- **Chose:**
-- **Rejected:**
-- **Why:**
-
-## Decision 4
-
-- **Chose:**
-- **Rejected:**
-- **Why:**
-
-## Decision 5
-
-- **Chose:**
-- **Rejected:**
-- **Why:**
-
-## Recorded decision — DEC-002 — Archiving does not cancel assignments
+## Decision 2 — DEC-002 — Archiving does not cancel assignments
 
 - **Status:** Accepted
 - **Decision date:** 2026-12-06
@@ -92,29 +100,315 @@ below, not necessarily the last one; add a **Later reversed:** line to whichever
   the assignment still consumes capacity and appears as an Archived overdue alert after its due
   date. Verify completion and explicit removal clear the alert. Dismiss an alert, change its due
   date, and verify it returns when the new deadline passes. These tests have **not** been run.
-- **Learning:** To be recorded after implementation and verification; no implementation learning
-  is claimed yet.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-002-archiving-is-not-cancellation).
+
+## Decision 3 — DEC-003 — Program Officer application visibility
+
+- **Status:** Proposed
+- **Topic:** Whether a PO can access applications owned by another PO.
+- **Chose:** Pending review.
+- **Rejected:** Pending review.
+- **Why:** The assignment requires an owner field and PO management, but does not specify whether
+  ownership is an access boundary.
+
+## Decision 4 — DEC-004 — Assignment episodes and review records
+
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** The same reviewer may be removed and later reassigned, while only one
+  review may exist for that reviewer/application pair and an eligible draft must be resumable.
+- **Question investigated:** Should reassignment overwrite one assignment row, create a new review,
+  or preserve assignment episodes separately from the review?
+- **Approaches considered:** (1) Reactivate and overwrite one assignment row. (2) Create a new
+  review for every assignment. (3) Keep assignment episodes as history and one review per
+  application/reviewer.
+- **Chose:** Use separate assignment episodes and review records. Removal timestamps an episode;
+  reassignment creates a new episode. The review is unique on `(applicationId, reviewerId)`, so a
+  draft remains one record and can resume after valid reassignment.
+- **Rejected:** Overwriting prior assignment details and creating a second review on reassignment.
+- **Why:** Assignment responsibility and assessment content have different lifecycles. Keeping
+  them separate preserves due dates/removals while enforcing the one-review requirement.
+- **Trade-offs and risks:** Active assignment uniqueness needs a PostgreSQL partial unique index;
+  historical episode and review queries require joining on application/reviewer identity. A draft
+  must not be editable unless the reviewer again has an eligible active assignment.
+- **Implementation implications:** Add an assignment episode table with nullable `removedAt`, a
+  partial unique index for one unremoved application/reviewer pair, and a review unique constraint
+  on the pair. The partial index may need a hand-authored SQL migration.
+- **Verification plan:** Remove/reassign a reviewer and confirm both episodes remain, the same
+  draft resumes, only one review exists, and two active episodes cannot be created. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-001-model-records-by-their-lifecycle)
+  and [engineering-journal.md](engineering-journal.md#ej-004-constraints-and-transactions-solve-different-problems).
+
+## Decision 5 — DEC-005 — Visibility of completed reviews
+
+- **Status:** Proposed
+- **Topic:** Whether assigned reviewers see other completed reviews before submitting their own.
+- **Chose:** Pending review.
+- **Rejected:** Pending review.
+- **Why:** The brief requires every completed review to appear on an application view but does not
+  specify reviewer-to-reviewer visibility or blind-review policy.
+
+## Decision 6 — DEC-006 — Per-PO alert dismissal and due-date revisions
+
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** A PO can dismiss an overdue alert, but a changed due date that later
+  passes must make the alert return.
+- **Question investigated:** Should dismissal be shared or personal, and how should a dismissal
+  distinguish a new deadline from a prior deadline?
+- **Approaches considered:** (1) Shared dismissal. (2) Per-PO dismissal keyed to the date value.
+  (3) Per-PO dismissal keyed to a monotonically increasing due-date revision.
+- **Chose:** Dismissals are per PO and tied to the assignment episode's due-date revision. Changing
+  the due date increments the revision in the same transaction. An alert is suppressed only for
+  the same PO and revision they dismissed.
+- **Rejected:** Shared dismissal and matching only the current date value.
+- **Why:** A shared dismissal could hide work from another PO. A revision distinguishes successive
+  deadline generations, including a date changed back to a previously used date.
+- **Trade-offs and risks:** This stores more dismissal history and requires every due-date mutation
+  to increment the revision atomically. The alert is derived from assignment/review state rather
+  than stored as a separate alert row.
+- **Implementation implications:** Store `dueDateRevision` on each assignment episode. Store
+  `assignmentEpisodeId`, `programOfficerId`, `dismissedRevision`, and dismissal timestamp in
+  `AlertDismissal`; enforce uniqueness per episode/PO/revision. Include archived assignments per
+  DEC-002.
+- **Verification plan:** Test independent PO dismissals, same-revision dismissal, changed date,
+  changed-back date, completion, removal, and archived overdue assignments. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-007-a-changed-deadline-is-a-new-alert-generation).
+
+## Decision 7 — DEC-007 — Funding decision fields
+
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** A PO must record a funding decision, but the assignment does not
+  specify its values or additional fields.
+- **Question investigated:** What is the smallest explicit record that distinguishes funding from
+  rejection without adding an unrequested award workflow?
+- **Approaches considered:** (1) Store only `DECIDED`. (2) Store outcome, decision time, deciding
+  PO, and optional rationale. (3) Also require an awarded amount.
+- **Chose:** Store `FUNDED` or `REJECTED`, decision timestamp, deciding PO, and optional rationale.
+  Do not store an award amount for now.
+- **Rejected:** Status-only decisions and a required award amount.
+- **Why:** The outcome records what the PO decided; timestamp and actor support accountability.
+  Award amount is not required by the assignment and would expand the funding workflow.
+- **Trade-offs and risks:** Other real-world outcomes are not represented. If the program requires
+  deferred/withdrawn decisions or awards later, revise the model through a new decision.
+- **Implementation implications:** Add nullable decision fields and require them transactionally
+  when entering `DECIDED`; clear or reject inconsistent decision data on non-decided records.
+- **Verification plan:** Test both outcomes, optional rationale, missing outcome rejection,
+  deciding PO attribution, and the three-review threshold. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-006-exact-money-and-json-number-handling-are-separate-concerns).
+
+## Decision 8 — DEC-008 — Bulk assignment due date
+
+- **Status:** Proposed
+- **Topic:** How a bulk assignment chooses its due date.
+- **Chose:** Pending review.
+- **Rejected:** Pending review.
+- **Why:** Each assignment needs a due date, but the brief does not define the bulk default.
+
+## Decision 9 — DEC-009 — Duplicate assignment behavior
+
+- **Status:** Proposed
+- **Topic:** Reporting an attempt to assign a reviewer who already has an assignment or review.
+- **Chose:** Pending review.
+- **Rejected:** Pending review.
+- **Why:** The bulk report names COI and capacity refusals, but does not specify duplicate handling.
+
+## Decision 10 — DEC-010 — Additional timeline events
+
+- **Status:** Proposed
+- **Topic:** Whether to include events beyond creation, status changes, assignments/removals, and
+  comments.
+- **Chose:** Pending review.
+- **Rejected:** Pending review.
+- **Why:** The extra event types and visibility rules have not been approved.
+
+## Decision 11 — DEC-011 — Reviewer-capacity concurrency
+
+- **Status:** Accepted (implementation pending; Neon integration test required)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** The five-active-assignment limit must hold when assignment requests
+  arrive simultaneously; count-then-insert alone can over-assign.
+- **Question investigated:** Which PostgreSQL/Prisma mechanism serializes competing assignments
+  without adding another service?
+- **Approaches considered:** (1) Count then insert without locking. (2) Lock the reviewer row in a
+  transaction. (3) Serializable transactions with bounded retries. (4) External distributed lock.
+- **Chose:** In an interactive Prisma transaction, lock the target reviewer row using PostgreSQL
+  `SELECT ... FOR UPDATE`, then check conflict, duplicate/current assignment, and active count
+  before inserting the episode and timeline event. Assignment creation and conflict declaration
+  use the same reviewer lock. This choice is accepted subject to integration testing with the
+  project's actual Neon adapter.
+- **Rejected:** Unlocked count-then-insert and an external lock service. Serializable isolation
+  remains an alternative if the adapter/locking test fails or transaction contention warrants it.
+- **Why:** The database remains the source of truth, and requests for one reviewer serialize
+  without blocking unrelated reviewers. A partial unique index separately protects duplicate
+  active assignments.
+- **Trade-offs and risks:** Correctness depends on every relevant writer using the same lock
+  protocol and the lock/query sharing one transaction connection. Adapter behavior, pooler mode,
+  deadlocks, and timeouts must be tested. The row lock does not itself enforce the cap if a
+  future write path bypasses this service.
+- **Implementation implications:** Use the Prisma interactive transaction client for the raw
+  lock and all subsequent reads/writes. For bulk operations, acquire locks in deterministic
+  reviewer order or process each pair transactionally. Handle only known serialization/business
+  errors explicitly; surface unexpected failures.
+- **Verification plan:** Against PostgreSQL through the actual Neon adapter, run concurrent
+  attempts at four and five active assignments, duplicate attempts, assignment-vs-conflict races,
+  and bulk-plus-single assignment. Verify final counts never exceed five. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-003-a-transaction-is-not-automatically-a-concurrency-guard).
+
+## Decision 12 — DEC-012 — Reviewer access to archived assignments
+
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** DEC-002 keeps archived assignments active and overdue, but hiding
+  those applications from reviewers could strand work while it still consumes capacity.
+- **Question investigated:** Can a reviewer finish an existing assignment when its application is
+  archived?
+- **Approaches considered:** (1) Hide archived applications from every reviewer view. (2) Keep
+  assigned archived applications available in the reviewer's assignment workflow while hiding
+  them from default application browsing.
+- **Chose:** Reviewers can continue completing existing assignments on archived applications.
+  Archived work counts toward capacity and overdue alerts as required by DEC-002.
+- **Rejected:** Treating archive as a barrier to existing review work.
+- **Why:** Archive is not cancellation under DEC-002; retaining reviewer access lets the reviewer
+  complete work and release capacity rather than leaving an inaccessible active assignment.
+- **Trade-offs and risks:** The application is hidden from general default views but remains
+  visible in an assigned-review context. UI must clearly label it archived. New assignments to an
+  archived application should be rejected unless a future policy explicitly permits them.
+- **Implementation implications:** Reviewer assignment queries include active assignments for
+  archived applications; general application lists continue excluding archived records by
+  default. Server authorization remains assignment-scoped.
+- **Verification plan:** Verify archived assigned work remains openable and reviewable, appears
+  with an Archived label, counts toward capacity, and stops counting/alerting when completed or
+  explicitly removed. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-002-archiving-is-not-cancellation).
+
+## Decision 13 — DEC-013 — Draft completeness and completion validation
+
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** Reviews may be saved as drafts and later completed; the assignment
+  requires three 1–5 scores and written comments but does not specify whether drafts can be partial.
+- **Question investigated:** Which fields must be present in a draft versus a completed review?
+- **Approaches considered:** (1) Require all fields even for drafts. (2) Allow incomplete drafts,
+  require every score and nonblank comments at completion.
+- **Chose:** Drafts may be incomplete. Completion requires all three scores in the range 1–5 and
+  written comments. A completed review cannot be modified.
+- **Rejected:** Requiring a fully populated review before saving any draft.
+- **Why:** Partial drafts preserve interrupted work while completion remains a well-defined
+  assessment.
+- **Trade-offs and risks:** UI must distinguish draft from completed and explain missing fields.
+  Server validation and database constraints must agree on completion invariants.
+- **Implementation implications:** Draft score/comment columns may be nullable. Database checks
+  constrain non-null scores to 1–5 and require all scores, nonempty comments, and `completedAt`
+  when status is completed. A database trigger protects completed rows from update/delete; server
+  validation gives usable errors.
+- **Verification plan:** Test partial draft save/resume, invalid score values, completion with
+  missing fields/comments, successful completion, and attempted update/delete after completion.
+  Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-005-completed-data-needs-a-durable-immutability-boundary).
+
+## Decision 14 — DEC-014 — Database protection for immutable records
+
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** Completed reviews cannot be changed and timeline events cannot be
+  edited or deleted, including by a PO.
+- **Question investigated:** Are server-only guards enough to preserve these records?
+- **Approaches considered:** (1) Hide edit/delete controls and reject mutations in application
+  handlers. (2) Add database triggers as a second enforcement layer.
+- **Chose:** Enforce the rules in server logic and add PostgreSQL triggers that reject updates or
+  deletes to timeline events and to completed reviews. The trigger must still permit a draft's
+  transition to completed.
+- **Rejected:** Relying only on UI or application handlers.
+- **Why:** Database protection reduces the chance that another code path or accidental direct
+  write rewrites audit evidence.
+- **Trade-offs and risks:** Triggers are custom SQL outside the Prisma model and need migration,
+  deployment, and integration tests. They do not replace authorization or validation.
+- **Implementation implications:** Add trigger functions in a SQL migration; keep event writes
+  append-only and preserve foreign-key targets for history.
+- **Verification plan:** Attempt update/delete directly through the database test connection for
+  timeline rows and completed reviews; verify rejection, while draft completion succeeds. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-005-completed-data-needs-a-durable-immutability-boundary).
+
+## Decision 15 — DEC-015 — Transactional decision threshold
+
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** An application cannot become `DECIDED` until at least three reviews
+  are completed.
+- **Question investigated:** How should the server enforce the cross-row count while recording the
+  status and audit event consistently?
+- **Approaches considered:** (1) Count in the UI or before the transaction. (2) Count and update
+  within a transaction while locking the application row. (3) Add a database trigger for every
+  status update.
+- **Chose:** Enforce the threshold in a transaction: lock the application row, count completed
+  reviews, reject with an explanatory error if fewer than three, then record status, decision
+  fields, and timeline event atomically. Review completion also uses the application-row lock so
+  the operations serialize.
+- **Rejected:** Client-only checks or a count performed outside the decision transaction.
+- **Why:** This prevents a status/decision write from succeeding on stale counts and keeps
+  decision metadata and audit history consistent.
+- **Trade-offs and risks:** Every path that completes reviews or decides applications must follow
+  the lock protocol. A database trigger could add protection against direct writes but is extra
+  complexity; it is not selected in this decision.
+- **Implementation implications:** Use one transaction-scoped lock and client; query completed
+  review count inside it; insert/update all decision state and event in that transaction.
+- **Verification plan:** Reject at zero, one, and two completed reviews; allow at three; race
+  review completion with decision attempts; verify failure leaves status and timeline unchanged.
+  Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-008-cross-row-decision-rules-need-serialized-checks).
+
+## Decision 16 — DEC-016 — Server-side RBAC and record-level authorization
+
+- **Status:** Accepted (implementation pending; not verified)
+- **Decision date:** 2026-12-06
+- **Requirement / problem:** The assignment explicitly requires role differences enforced on the
+  server and reviewers limited to assigned applications.
+- **Question investigated:** Should the browser hide actions, should the application server
+  authorize requests, or should PostgreSQL row-level security also be used?
+- **Approaches considered:** (1) UI-only controls. (2) Server role and record checks on every
+  protected operation. (3) Server checks plus PostgreSQL row-level security.
+- **Chose:** Enforce authentication, role checks, and record-level reviewer assignment checks in
+  server-side handlers/services on every request. Do not rely on hidden controls. PostgreSQL RLS
+  is not part of the initial design.
+- **Rejected:** UI-only authorization. RLS is deferred because it adds identity propagation and
+  connection-pool complexity without being required by the assignment.
+- **Why:** Server checks satisfy the explicit requirement and protect direct API requests. RLS
+  could provide defense in depth but must be designed carefully with pooled database connections.
+- **Trade-offs and risks:** A missed server authorization check could expose data; centralize
+  authorization helpers and test direct requests. If the threat model grows, revisit RLS as a
+  separate decision.
+- **Implementation implications:** Derive the actor from the verified session, check roles, and
+  scope reviewer queries to active eligible assignments, except conflict-declared reviewers are
+  denied. PO ownership scope remains DEC-003 Proposed.
+- **Verification plan:** Test each role against permitted and forbidden server actions, guessed
+  application IDs, removed assignments, and conflicted assignments. Not run.
+- **Learning:** See [engineering-journal.md](engineering-journal.md#ej-009-ui-visibility-is-not-authorization).
 
 ## Decision status register
 
-The five numbered sections above are the original assignment template prompts. Until filled with
-actual decisions, they do not represent accepted decisions. DEC-002 is the only Accepted decision.
-All other discussed decisions remain Proposed:
+The original five numbered prompts above are retained. The concrete decisions are recorded below;
+Accepted means approved by the user, not implemented or verified.
 
 | Decision ID | Topic | Status |
 |---|---|---|
-| DEC-001 | Handling a conflict declared after assignment | Proposed |
-| DEC-003 | Whether POs can see applications owned by other POs | Proposed |
-| DEC-004 | Assignment-episode and review-record schema | Proposed |
-| DEC-005 | Visibility of completed reviews to assigned reviewers | Proposed |
-| DEC-006 | Per-PO versus shared overdue-alert dismissal | Proposed |
-| DEC-007 | Funding decision outcome and supporting fields | Proposed |
-| DEC-008 | Due date for bulk assignment | Proposed |
-| DEC-009 | Duplicate assignment behavior | Proposed |
+| DEC-001 | Conflict declared after assignment | Accepted |
+| DEC-002 | Archived assignments remain active and alertable | Accepted |
+| DEC-003 | PO visibility by application owner | Proposed |
+| DEC-004 | Separate assignment episodes and review records | Accepted |
+| DEC-005 | Visibility of completed reviews to reviewers | Proposed |
+| DEC-006 | Per-PO alert dismissal tied to due-date revision | Accepted |
+| DEC-007 | Funded/Rejected decision fields | Accepted |
+| DEC-008 | Bulk assignment due date | Proposed |
+| DEC-009 | Duplicate assignment behavior/report reason | Proposed |
 | DEC-010 | Additional timeline event types and visibility | Proposed |
-| DEC-011 | PostgreSQL concurrency strategy for assignment limits | Proposed |
+| DEC-011 | Reviewer-row lock for capacity/concurrency | Accepted; Neon integration test pending |
+| DEC-012 | Reviewer access to assigned archived applications | Accepted |
+| DEC-013 | Incomplete drafts and completion requirements | Accepted |
+| DEC-014 | Database immutability protection | Accepted |
+| DEC-015 | Transactional three-review decision threshold | Accepted |
+| DEC-016 | Server-side RBAC and record-level authorization | Accepted |
 
-No decision has actually been reversed yet. Do not invent a reversal; record one only if an
-accepted decision is later reconsidered and reversed. The assignment's genuine-reversal
-requirement remains outstanding, as does the requirement for at least five actual decision
-entries. Proposed entries do not count as decisions that shaped the implemented codebase.
+No implementation or verification is claimed for these accepted decisions. No decision has
+actually been reversed yet; the assignment's genuine-reversal requirement remains outstanding.
