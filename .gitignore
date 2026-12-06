@@ -51,3 +51,5 @@ Thumbs.db
 *.key
 
 /src/generated/prisma
+
+docs/implementation-plan.docx
