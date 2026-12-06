@@ -201,3 +201,16 @@ We're telling you this now because it should change how carefully you document a
 The 10 goals stated in this brief are the cutoff. Meet all 10, solidly, and you have a complete submission.
 
 Stretch ideas are optional. They exist for candidates who finish the 10 with time left and want to keep building — they are never required, and they do not make up for a goal you didn't hit. Doing 8 goals well beats doing 10 goals badly. If time is short, finish fewer goals properly rather than leaving all ten half-done.
+
+## Local database setup
+
+Set `DATABASE_URL` and `DIRECT_URL` in your local environment or deployment secret settings;
+do not commit their values. The application and seed use `DATABASE_URL`. The existing
+`prisma7.config.ts` uses `DIRECT_URL` for migration operations.
+
+Apply migrations before seeding:
+
+```bash
+npx prisma migrate deploy --config prisma7.config.ts
+npx prisma db seed --config prisma7.config.ts
+```

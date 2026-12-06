@@ -42,7 +42,9 @@ has occurred. Later, I identified that assignment completion and removal needed 
 fields: a completed assignment must release reviewer capacity without deleting its history. I
 directed the schema refinement to add `completedAt`, retain `removedAt`, and define active work
 using both timestamps. I then requested Prisma formatting and validation again; both succeeded.
-The corresponding SQL and application safeguards remain pending.
+At that point, the corresponding SQL safeguards and application services were pending. The SQL
+protections were later added to the existing migration and applied to Neon; application-level
+workflow services remain separate work.
 
 ## Direct the schema implementation and verification
 
@@ -63,3 +65,19 @@ occurred.
 These summaries reflect significant instructions and corrections, not verbatim prompts. They
 preserve both my project direction and the AI agent's technical assistance. Implementation and
 verification status is stated only where there is evidence.
+
+## Implement and verify the seed foundation
+
+I directed the Prisma 7 Neon client and seed foundation: deterministic, rerunnable records,
+salted `crypto.scrypt` password hashes, integrity checks, and transactional inserts. The AI agent
+helped implement the seed and document the demo accounts and scenarios. The first seed execution
+exceeded Prisma's default five-second interactive transaction timeout at
+`transaction.review.findMany()` after 5.221 seconds. I asked to keep the transaction intact and
+set explicit `maxWait: 10_000` and `timeout: 30_000`; those options are present in the current
+seed source.
+
+After that correction, I ran the seed against Neon and verified the resulting counts with
+read-only PostgreSQL queries, including the status distribution, reviewer capacity, overdue
+assignments, review thresholds, and decisions in ISO weeks `2026-W42` through `2026-W49`.
+`npx tsc --noEmit`, Prisma validation, and targeted ESLint also succeeded. This verifies the seed
+foundation and its recorded data, not completion of the platform's ten application requirements.
