@@ -66,12 +66,84 @@ rules require transactional application services and server-side authorization; 
 documentation or adding fields to Prisma does not implement those workflows (DEC-001, DEC-015,
 DEC-016).
 
+## Authentication foundation: sessions and password verification
+
+I approved a database-backed `Session` model with a unique SHA-256 token hash, user relation,
+creation and absolute expiry timestamps, and a nullable revocation timestamp. I reviewed the
+additive migration before approving it; it was applied to Neon on 2026-12-07. Prisma subsequently
+reported that both migrations were up to date. The Prisma Client was regenerated for this model.
+
+I kept authentication on the existing salted scrypt format rather than changing seeded
+credentials. Password verification accepts only the seed parameters and canonical base64url
+fields, then compares the derived key in constant time. Session primitives generate 32-byte
+random tokens, persist only their SHA-256 hashes, enforce a seven-day expiry, and use HTTP-only,
+SameSite=Lax cookies with Secure enabled in production.
+
+The isolated password/session suite passed all 10 tests. `npx tsc --noEmit` and targeted ESLint
+for the new auth modules, tests, and test bootstrap also passed. The tests use an in-memory
+repository and fake cookies; they did not write records to Neon. Login/logout handlers, disabled
+account enforcement, and authorization helpers are still pending. Shared login rate limiting is
+also a production-hardening limitation, not implemented in this stage.
+
+## Login, logout, and server-side authorization
+
+I continued Requirement 1 by adding POST login and logout endpoints, request-time current-user
+and role authorization helpers, and minimal role-specific landing pages. Login normalizes email,
+uses the existing scrypt verifier, rejects disabled accounts, and returns the same generic
+credential error for unknown users, disabled users, and incorrect passwords. Successful login
+sets the database-backed session cookie without returning an identifier, password hash, or token.
+Logout revokes the current session and clears the cookie. The helpers resolve roles from the
+database-backed session and map API authentication and permission failures to 401 and 403; page
+helpers redirect unauthenticated users to login and users without the requested role to their
+role-specific landing page.
+
+The login page now has accessible email/password controls, client-side validation, a password
+visibility toggle, and loading, success, and error states. The authenticated landing pages include
+logout navigation; they are intentionally not full dashboards. Because this project enables
+Next.js Cache Components, session lookup uses request-time rendering before evaluating the
+time-dependent expiry check.
+
+The isolated auth suite passed all 23 tests, and targeted ESLint passed. Manual browser checks
+verified seeded Program Officer login, role-based landing behavior, logout, and redirection to
+login when unauthenticated. No test-only database records were created. At that validation point,
+project-wide `npx tsc --noEmit` and `npm run build` were blocked by syntax errors in an
+in-progress `prisma/seed.ts` edit around lines 916–926; I left the seed file unchanged. Login rate
+limiting remains a production-hardening limitation.
+
+I later corrected the root page's Server Component return type and completed the session test's
+fake cookie-store interface. After those fixes, all 24 auth tests, targeted ESLint, project-wide
+TypeScript checking, and the production build passed. I did not modify the seed file, Prisma
+schema, or migrations during that correction.
+
+## Protect authentication requests against CSRF
+
+During a read-only security audit, I identified that the login endpoint accepted JSON without
+validating the request origin or media type. I approved a focused correction: login now requires
+an exact same-origin `Origin` and an `application/json` content type, while logout requires the
+same-origin check before revoking a session. Missing, malformed, or foreign origins are rejected;
+unsupported login media types are rejected before credential lookup. Tests cover missing and
+same-site sibling origins and a non-JSON login body. This protects the browser endpoints against
+the identified cross-origin login flow; deployment proxy/domain configuration still needs to
+preserve the expected request origin.
+
+## Bound login request bodies
+
+I extended the login handler's 8 KB request limit to count streamed bytes instead of trusting
+`Content-Length` alone. Oversized bodies return 413 before JSON parsing or credential lookup,
+including when the header is absent or underreports the body. Malformed JSON and invalid UTF-8
+are rejected safely. Focused tests cover oversized bodies with accurate, missing, and
+underreported lengths, plus malformed JSON.
+
+After this change, `npm test` passed all 28 tests (the preceding run had 27 before the new
+oversized-body test), targeted ESLint passed, `npx tsc --noEmit` passed, and `npm run build`
+completed successfully.
+
 ## Still to learn and verify
 
 - Implement migrations for the SQL-only safeguards and test them against PostgreSQL.
 - Implement the reviewer-cap transaction and verify lock behavior with the configured Neon
   adapter, including simultaneous assignments and conflict declarations.
-- Build and test authentication, record-level authorization, lifecycle operations, review
-  completion, decisions, alert behavior, and the remaining assignment requirements.
+- Test the lifecycle operations, review completion, decisions, alert behavior, and remaining
+  requirements.
 - Record a genuinely reversed decision only if an accepted or proposed choice is later changed
   because new evidence or implementation experience justifies it. No reversal has occurred yet.

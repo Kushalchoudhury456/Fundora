@@ -81,3 +81,69 @@ read-only PostgreSQL queries, including the status distribution, reviewer capaci
 assignments, review thresholds, and decisions in ISO weeks `2026-W42` through `2026-W49`.
 `npx tsc --noEmit`, Prisma validation, and targeted ESLint also succeeded. This verifies the seed
 foundation and its recorded data, not completion of the platform's ten application requirements.
+
+## Implement the authentication foundation
+
+I approved implementation of Requirement 1 in stages. After reviewing the Session migration SQL,
+I authorized applying only that migration to Neon. Prisma reported that it applied successfully,
+and the subsequent migration status check reported that the database schema was up to date.
+
+For the next stage, I asked to generate the Prisma Client and implement only password verification
+and session primitives. I required compatibility with the existing seed scrypt hashes, random
+32-byte session tokens with only SHA-256 hashes stored, seven-day absolute expiry, revocation, and
+secure server-only cookies. I explicitly kept login/logout routes, RBAC, and UI out of this stage.
+
+The Prisma Client generation succeeded. The implementation and isolated tests now cover the
+existing password format, malformed hashes, token creation and hashing, hash-only persistence,
+cookie attributes, session expiry, revocation, and invalid cookie handling. All 10 tests passed;
+TypeScript checking and targeted ESLint passed. The tests used in-memory persistence and did not
+write to Neon. Login/logout routes and server-side authorization remain pending, and I recorded
+shared login rate limiting as production hardening rather than adding a limiter now.
+
+## Implement login, logout, and server-side RBAC
+
+I then authorized the next Requirement 1 stage: login/logout endpoints, database-backed
+authentication and role helpers, and a functional login interface, while keeping Requirements
+2–10 and the full dashboard out of scope. I required disabled-user rejection on login and every
+authenticated request, generic credential errors, explicit API 401/403 behavior, secure cookies,
+and server-side redirects for protected page access.
+
+The AI agent implemented the routes, authorization helpers, login form, and minimal role-specific
+landing pages with logout. The isolated suite passed all 23 tests, targeted ESLint passed, and
+manual browser checks verified seeded Program Officer login, role-based landing behavior, logout,
+and the unauthenticated redirect. The project-wide TypeScript check and production build were
+attempted; at that point the build compiled but both checks stopped at syntax errors in an
+in-progress `prisma/seed.ts` edit around lines 916–926. I did not authorize changes to seed
+credentials or seed data, so that file was left untouched. Shared login rate limiting remains a
+documented production-hardening limitation.
+
+## Correct the remaining TypeScript and test errors
+
+I asked the AI agent to fix the home page Server Component's inferred return type around
+`redirect()` and implement the required `delete(name)` behavior in the session test's fake cookie
+store, without weakening types or changing authentication behavior. The root component now has
+an explicit `Promise<never>` return type and returns Next.js `redirect()`. The fake cookie store
+removes only the named cookie, with a focused test for that behavior.
+
+After these corrections, `npx tsc --noEmit` passed, `npm test` passed all 24 tests, targeted
+ESLint passed for both affected files, and `npm run build` completed successfully. The seed,
+Prisma schema, and migrations were not changed.
+
+## Correct the audited authentication CSRF issue
+
+After reviewing the read-only security audit, I selected the confirmed login-CSRF finding for a
+focused fix. The AI agent added same-origin validation to both login and logout and required JSON
+content type for login, with handler tests ensuring rejected requests do not reach credential
+lookup or session revocation. No broader workflow, schema, or migration changes were authorized
+or made as part of this correction.
+
+## Enforce the login request byte limit and record validation
+
+I asked the AI agent to enforce the existing 8 KB login body limit even if `Content-Length` is
+missing or inaccurate, preserve the current CSRF and authentication behavior, and test oversized
+and malformed JSON requests. The handler now bounds the streamed bytes and rejects oversized
+requests with 413 before JSON parsing or credential lookup.
+
+The latest validation after adding the focused body-limit test passed: `npm test` reported 28
+passed and 0 failed (the prior run before this additional test had 27 passed), targeted ESLint
+passed, `npx tsc --noEmit` passed, and `npm run build` passed.
