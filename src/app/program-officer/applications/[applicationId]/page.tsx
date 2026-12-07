@@ -8,9 +8,12 @@ import {
   formatApplicationAmount,
   formatApplicationDate,
 } from "@/app/_components/grant-application-format";
+import { ProgramOfficerAssignmentManager } from "@/app/_components/program-officer-assignment-manager";
+import { MAX_ACTIVE_REVIEWER_ASSIGNMENTS } from "@/lib/assignments/service";
 import { requirePageRole } from "@/lib/auth/page-auth";
 import { applicationService } from "@/lib/grant-applications/runtime";
 import { isApplicationId } from "@/lib/grant-applications/validation";
+import { prisma } from "@/lib/prisma";
 import { reviewService } from "@/lib/reviews/runtime";
 import ApplicationsLoading from "../loading";
 
@@ -76,14 +79,39 @@ async function ApplicationDetailPageContent({
   if (!application) {
     notFound();
   }
-  const completedReviews =
-    await reviewService.listOwnedApplicationCompletedReviews(
-      applicationId,
-      user.id,
-    );
+  const [completedReviews, reviewerUsers, activeReviewerAssignments] =
+    await Promise.all([
+      reviewService.listOwnedApplicationCompletedReviews(applicationId, user.id),
+      prisma.user.findMany({
+        where: {
+          role: UserRole.REVIEWER,
+          disabledAt: null,
+        },
+        orderBy: { displayName: "asc" },
+        select: { id: true, displayName: true },
+      }),
+      prisma.reviewerAssignmentEpisode.groupBy({
+        by: ["reviewerId"],
+        where: { removedAt: null, completedAt: null },
+        _count: { _all: true },
+      }),
+    ]);
   if (!completedReviews) {
     notFound();
   }
+  const reviewerAssignmentCounts = new Map(
+    activeReviewerAssignments.map(({ reviewerId, _count }) => [
+      reviewerId,
+      _count._all,
+    ]),
+  );
+  const reviewerOptions = reviewerUsers.map((reviewer) => ({
+    ...reviewer,
+    activeAssignmentCount: reviewerAssignmentCounts.get(reviewer.id) ?? 0,
+  }));
+  const minimumDueDate = new Date();
+  minimumDueDate.setUTCDate(minimumDueDate.getUTCDate() + 1);
+  const minimumDueDateValue = minimumDueDate.toISOString().slice(0, 10);
   const query = await searchParams;
   const saved = query.saved === "1";
   const archived = application.archivedAt !== null;
@@ -215,6 +243,14 @@ async function ApplicationDetailPageContent({
           continue their work.
         </p>
       ) : null}
+
+      <ProgramOfficerAssignmentManager
+        applicationId={application.id}
+        archived={archived}
+        maxActiveAssignments={MAX_ACTIVE_REVIEWER_ASSIGNMENTS}
+        reviewers={reviewerOptions}
+        minimumDueDate={minimumDueDateValue}
+      />
 
       <section
         aria-labelledby="completed-reviews-heading"

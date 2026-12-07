@@ -394,6 +394,35 @@ without errors, and `npm run build` succeeded.
 
 I made no schema or migration changes and did not apply the pending `DUE_DATE_CHANGED` migration.
 The Step 4 Neon removal rollback probe was previously verified; the due-date rollback probe remains
-pending that migration. The Program Officer assignment UI, live due-date verification, and live
-removal-concurrency verification remain pending, so R5 is not complete. Step 5 changes are
-uncommitted; I did not commit or push.
+pending that migration. At the end of Step 5, the Program Officer assignment UI, live due-date
+verification, and live removal-concurrency verification remained pending, so R5 was not complete.
+Step 5 changes are committed locally as `d6ad908`; I did not push them.
+
+## Requirement 5, Step 6: Program Officer assignment management UI
+
+I added assignment management to the existing Program Officer application detail page. The client
+component loads owner-scoped assignment episodes through the existing `GET` endpoint and uses the
+existing `POST`, `PATCH`, and `DELETE` endpoints for creation, due-date updates, and confirmed
+removal. It shows active, completed, and removed episodes with reviewer names, due dates, revision
+numbers, and lifecycle timestamps. Only active assignments on non-archived applications expose
+update and removal controls.
+
+I found no existing reviewer-directory endpoint or service, so I did not add an API. The
+authenticated server-rendered detail page queries only enabled Reviewer IDs and display names and
+their active assignment counts, then passes that limited selection data to the UI. Counts are
+advisory and reflect the server-rendered page load; the assignment service remains authoritative
+for capacity, COI, duplicate, application-state, and eligibility checks. The date input starts at
+the next UTC calendar day, and the server remains authoritative for future-date validation.
+Reviewer due dates were already shown in both the reviewer assignment list and detail views, so I
+left those components unchanged.
+
+I added nine UI presentation tests using the repository's existing Node test runner and React
+server renderer; they cover loading, empty and failed history states, active/completed/removed
+controls, archived applications, validation feedback, capacity indicators, conflict guidance, and
+success feedback. `npm test` reported 146 total, 136 passed, 0 failed, and 10 skipped. The 10
+skipped tests are opt-in Neon integration probes; I did not run browser testing or live Neon
+verification in this step. `npx tsc --noEmit`, `npm run lint`, and `npm run build` all completed
+successfully. I made no schema or migration changes and did not apply `DUE_DATE_CHANGED` to Neon.
+
+R5 remains incomplete: applying the pending migration and live Neon due-date/removal-concurrency
+verification remain outstanding.

@@ -1,9 +1,10 @@
 # Architecture and implementation status
 
 I have implemented Requirements 1–4, including authentication, Program Officer application
-management, reviewer workflows, COI handling, and the strict application status lifecycle.
-Assignment management and Requirements 5–10 remain future work. Accepted policies are recorded
-in [decisions.md](decisions.md).
+management, reviewer workflows, COI handling, and the strict application status lifecycle. R5 is
+partially implemented: assignment services, APIs, and Program Officer assignment management on
+application details are in place. R5 verification remains incomplete, and Requirements 6–10 remain
+future work. Accepted policies are recorded in [decisions.md](decisions.md).
 
 ## Current components
 
@@ -102,5 +103,10 @@ The existing PostgreSQL safeguards enforce score bounds, completed-review immuta
 assignment history, and append-only timeline behavior. Review completion and setting the
 corresponding assignment episode's `completedAt` are atomic. Status changes and their timeline
 events are also atomic, with the application row locked for lifecycle validation. The status
-graph is enforced by the shared server-side lifecycle service. R5 assignment API/UI and live Neon
-due-date/removal verification, and Requirements 6–10, remain incomplete.
+graph is enforced by the shared server-side lifecycle service. The R5 UI uses the existing
+owner-scoped assignment APIs; active reviewer options and advisory capacity counts are loaded on
+the authenticated server-rendered application detail page because no reviewer-directory API or
+service exists. Reviewer due dates were already displayed in reviewer assignment list and detail
+views. The `DUE_DATE_CHANGED` migration has not been applied to Neon, and live Neon due-date and
+removal-concurrency verification remain pending. R5 is incomplete; Requirements 6–10 remain
+incomplete as well.
