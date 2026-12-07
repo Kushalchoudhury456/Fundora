@@ -38,14 +38,14 @@ adapter. The partial unique index is also pending custom SQL.
 | Mandatory goal | Current state |
 |---|---|
 | 1. Authentication and server-side RBAC | `User` role schema exists; authentication and authorization code are not implemented. |
-| 2. Application CRUD, archive and restore | Application fields and archive timestamp exist in schema; CRUD and archive workflows are not implemented. |
+| 2. Application CRUD, archive and restore | Program Officer-owned CRUD, list search/filters/pagination, and soft archive/restore with transactional timeline events are implemented. The additive timeline-enum migration is pending deployment. |
 | 3. Reviews, scores, completion and COI | Review and conflict models exist; validation, conflict handling, review workflow and immutability trigger are pending. |
 | 4. Status lifecycle and three-review gate | Status/decision fields exist; transition logic and transactional review-count gate are pending. |
 | 5. Assignments, capacity and due dates | Assignment episode and due-date fields exist; assignment services, capacity transaction, and Neon test are pending. |
 | 6. Server-side search, filters, sorting and pagination | Some supporting indexes exist; query and UI behavior are not implemented. |
 | 7. Bulk assignment and CSV export | Supporting round, assignment and review models exist; bulk operation and export are not implemented. |
 | 8. Dashboard analytics | Data fields support planned metrics; aggregation and dashboard UI are not implemented. |
-| 9. Timeline and comments | Timeline event model exists; event-writing workflow and append-only trigger are pending. |
+| 9. Timeline and comments | The append-only trigger is in place; application create/update/archive/restore events are written transactionally. Comment and remaining workflow event writers are pending. |
 | 10. Overdue alerts and dismissal | Due-date revision and dismissal models exist; alert query, badge, UI, and end-to-end behavior are pending. |
 
 ## Accepted behavior and pending safeguards

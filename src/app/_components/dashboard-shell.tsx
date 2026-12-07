@@ -3,6 +3,7 @@ import type { AuthenticatedUser } from "@/lib/auth/authorization";
 import { LogoutButton } from "./logout-button";
 import { DashboardNavigation } from "./dashboard-navigation";
 import {
+  getDashboardNavigationLabel,
   getDashboardRoleLabel,
   type DashboardNavigationKey,
 } from "./dashboard-nav-items";
@@ -31,6 +32,7 @@ export function DashboardShell({
   children,
 }: DashboardShellProps) {
   const roleLabel = getDashboardRoleLabel(user.role);
+  const pageLabel = getDashboardNavigationLabel(user.role, activeItem);
 
   return (
     <div className="min-h-dvh bg-background text-foreground md:grid md:grid-cols-[5rem_minmax(0,1fr)] lg:grid-cols-[16rem_minmax(0,1fr)]">
@@ -43,7 +45,7 @@ export function DashboardShell({
               Fundora <span aria-hidden="true">/</span> {roleLabel}
             </p>
             <h1 className="truncate text-lg font-semibold tracking-tight text-foreground sm:text-xl">
-              {activeItem === "overview" ? "Overview" : roleLabel}
+              {pageLabel}
             </h1>
           </div>
 

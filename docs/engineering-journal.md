@@ -160,10 +160,42 @@ or database behavior was changed.
 
 ## Still to learn and verify
 
-- Implement migrations for the SQL-only safeguards and test them against PostgreSQL.
+- Test the existing SQL-only safeguards against PostgreSQL.
 - Implement the reviewer-cap transaction and verify lock behavior with the configured Neon
   adapter, including simultaneous assignments and conflict declarations.
 - Test the lifecycle operations, review completion, decisions, alert behavior, and remaining
   requirements.
 - Record a genuinely reversed decision only if an accepted or proposed choice is later changed
   because new evidence or implementation experience justifies it. No reversal has occurred yet.
+
+## Requirement 2: grant application management
+
+I implemented the Program Officer application workflow using the existing Prisma 7 client and
+server-side role helpers. The API now lists owner-scoped applications with database pagination,
+search, funding-round/status filters, and separate active/archived views; it also supports create,
+detail, update, archive, and restore. The UI adds responsive list, detail, create, and edit pages,
+uses funding rounds loaded from PostgreSQL, and enables only the Program Officer Applications
+navigation item. Deletion is soft deletion through archive; application status and existing
+assignment, review, conflict, and timeline records are not removed or changed by archive/restore.
+
+The server validates strict request fields, dates, email, application/funding-round IDs, and
+positive Decimal(12,2) amounts. Amounts remain decimal strings through validation and are passed to
+Prisma Decimal for persistence. Every API operation requires the Program Officer role; all
+application reads and mutations are scoped to the authenticated owner's ID. Mutating requests use
+the existing same-origin convention and bounded JSON reading, while API responses avoid caching
+and return sanitized errors.
+
+Application creation, changed-field updates, archive, and restore write append-only timeline
+events in the same Prisma transaction as each state change. Update payloads include relevant
+before/after values but omit contact-email values. I added
+`20261207143000_add_application_timeline_events` to add the three new event enum values. I did not
+apply it to Neon; `prisma migrate status` confirmed it is pending. Until that migration is applied,
+database-backed mutation paths that need the new enum values are not ready for deployment.
+
+The full test command passed 52 tests with 0 failures, including validation, ownership and role
+checks, pagination/filtering, archive/restore idempotency, exact decimal handling, sanitized API
+errors, and rollback behavior when timeline writes fail. Targeted ESLint, `npx tsc --noEmit`, and
+`npm run build` passed. A production-server browser check read the seeded active and archived
+lists, opened an archived detail, verified the restore control and database-backed funding-round
+options, and signed out. I did not submit application mutations or create test application
+records in Neon.

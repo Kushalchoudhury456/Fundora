@@ -1,9 +1,10 @@
 # Database schema
 
-`prisma/schema.prisma` now contains the eight approved models and validates with Prisma 7.10.1.
-This is a Prisma schema, not an applied database schema: there are no migrations or database
-changes yet. Accepted product choices are in [decisions.md](decisions.md); pending behavior and
-workflow code are summarized in [architecture.md](architecture.md).
+`prisma/schema.prisma` contains the approved models and validates with Prisma 7.10.1. The initial
+schema and Session migrations are applied to Neon. The additive migration for the application
+timeline enum values has been created but is not yet applied. Accepted product choices are in
+[decisions.md](decisions.md); pending behavior and workflow code are summarized in
+[architecture.md](architecture.md).
 
 ## Implemented Prisma enums and models
 
@@ -14,7 +15,9 @@ workflow code are summarized in [architecture.md](architecture.md).
 - `ReviewStatus`: `DRAFT`, `COMPLETED`.
 - `DecisionOutcome`: `FUNDED`, `REJECTED`.
 - `TimelineEventType`: `APPLICATION_CREATED`, `STATUS_CHANGED`, `REVIEWER_ASSIGNED`,
-  `REVIEWER_REMOVED`, `COMMENT`, `CONFLICT_DECLARED`.
+  `REVIEWER_REMOVED`, `COMMENT`, `CONFLICT_DECLARED`, `APPLICATION_UPDATED`,
+  `APPLICATION_ARCHIVED`, `APPLICATION_RESTORED`. The last three enum values are in a pending
+  additive migration.
 
 ### `User`
 

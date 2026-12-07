@@ -41,7 +41,7 @@ export const dashboardNavigationItems: Record<
       key: "applications",
       label: "Applications",
       icon: "applications",
-      comingSoon: true,
+      href: "/program-officer/applications",
     },
     {
       key: "reviewers",
@@ -99,4 +99,18 @@ export function getDashboardRoleLabel(role: UserRole): string {
   }
 
   throw new Error("Unsupported user role.");
+}
+
+export function getDashboardNavigationLabel(
+  role: UserRole,
+  key: DashboardNavigationKey,
+): string {
+  const item = dashboardNavigationItems[role].find(
+    (navigationItem) => navigationItem.key === key,
+  );
+  if (!item) {
+    throw new Error("Unsupported dashboard navigation item.");
+  }
+
+  return item.label;
 }
