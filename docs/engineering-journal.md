@@ -26,8 +26,10 @@ shape need checks; completed-review immutability and an append-only timeline nee
 The five-active-assignment limit is a concurrency problem, not a count query alone: two
 simultaneous requests could both observe four active assignments and both insert. The accepted
 approach serializes capacity-changing work on the reviewer row within a transaction, counting only
-episodes with both lifecycle timestamps null. It is not implemented or verified against the actual
-Neon adapter yet (DEC-011).
+episodes with both lifecycle timestamps null. The R5 Step 2 service now applies this rule after
+locking the reviewer row. Unit tests cover concurrent requests against the reviewer-lock contract;
+a Neon integration probe verifies transaction rollback, but a live concurrent capacity race against
+Neon remains to be verified (DEC-011).
 
 ## Separating assignment completion from removal
 
@@ -269,3 +271,29 @@ Verification: `npm test` reported 90 passed, 0 failed, and 6 skipped. With
 `FUNDORA_DATABASE_INTEGRATION=1`, all 3 review Neon integration tests passed; the integration
 probes rolled their database writes back. `npx tsc --noEmit` and targeted ESLint on the changed
 review files also passed.
+
+## Requirement 5, Step 2: assignment creation and owner-scoped listing
+
+I added the core Program Officer assignment service, its Prisma transaction adapter, and strict
+input validation. Assignment creation verifies the active Program Officer and application
+ownership, rejects archived or ineligible application states, and requires an enabled Reviewer
+without an application-specific conflict or duplicate active episode. Due dates are validated as
+future date-only values. Listing is owner-scoped and returns assignment episodes, preserving
+completed and removed history.
+
+Creation locks the application first and the reviewer second. After the reviewer lock, the service
+counts only episodes where both `removedAt` and `completedAt` are null, so draft work consumes
+capacity while completed and removed episodes do not. For a `SUBMITTED` application it calls
+R4's `transitionApplicationStatusInTransaction` on the same transaction, then writes the
+assignment episode and `REVIEWER_ASSIGNED` timeline event atomically. The service reuses R3's COI
+eligibility contract and the R4 lifecycle service; it adds no second lifecycle implementation,
+schema change, migration, API route, or UI.
+
+`npm test` passed 104 tests with 0 failures and 7 opt-in integration tests skipped. The focused
+Neon assignment rollback test passed 1 test and confirmed that the `SUBMITTED` transition,
+assignment, and timeline writes roll back together. `npx tsc --noEmit` and targeted ESLint passed.
+The service unit tests cover ownership and eligibility, capacity and episode counting, lifecycle
+transition, timeline rollback, and concurrent requests serialized by the reviewer-lock contract.
+The Neon test does not yet verify a simultaneous capacity race against the live database.
+Assignment API routes, Program Officer assignment UI, due-date changes and their audit events,
+assignment removal, and the remaining R5 verification are still pending; R5 remains in progress.

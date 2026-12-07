@@ -1,0 +1,680 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  ApplicationStatus,
+  ReviewStatus,
+  TimelineEventType,
+  UserRole,
+} from "@/generated/prisma/enums";
+import {
+  ApplicationNotFoundError,
+  type ApplicationTimelineEvent,
+  type ApplicationStatusUpdate,
+  type GrantApplicationRecord,
+} from "@/lib/grant-applications/service";
+import {
+  ConflictPreventsAssignmentError,
+} from "@/lib/reviews/assignment-eligibility";
+import {
+  ArchivedApplicationAssignmentError,
+  ApplicationNotAssignableError,
+  createAssignmentService,
+  DuplicateActiveAssignmentError,
+  ProgramOfficerRequiredError,
+  ReviewerAssignmentCapacityError,
+  ReviewerNotEligibleError,
+  type AssignmentRecord,
+  type AssignmentRepository,
+  type AssignmentTimelineEvent,
+  type AssignmentTransaction,
+  type AssignmentUser,
+} from "./service";
+
+const programOfficerId = "00000000-0000-4000-8000-000000000010";
+const otherProgramOfficerId = "00000000-0000-4000-8000-000000000011";
+const reviewerId = "00000000-0000-4000-8000-000000000020";
+const disabledReviewerId = "00000000-0000-4000-8000-000000000021";
+const applicationId = "00000000-0000-4000-8000-000000000030";
+const otherApplicationId = "00000000-0000-4000-8000-000000000031";
+const dueDate = "2026-12-08";
+const now = () => new Date("2026-12-07T20:00:00.000Z");
+
+type StoredApplication = {
+  ownerId: string;
+  record: GrantApplicationRecord;
+};
+
+type FixtureAssignment = AssignmentRecord & {
+  reviewStatus?: ReviewStatus;
+};
+
+function createApplication(
+  options: {
+    id?: string;
+    ownerId?: string;
+    status?: ApplicationStatus;
+    archivedAt?: string | null;
+  } = {},
+): StoredApplication {
+  const ownerId = options.ownerId ?? programOfficerId;
+  return {
+    ownerId,
+    record: {
+      id: options.id ?? applicationId,
+      organizationName: "Evergreen Foundation",
+      contactEmail: "grants@example.test",
+      amountRequested: "125000.00",
+      submissionDate: "2026-12-01",
+      fundingRoundId: "00000000-0000-4000-8000-000000000040",
+      fundingRound: {
+        id: "00000000-0000-4000-8000-000000000040",
+        name: "2026 Community Grants",
+      },
+      status: options.status ?? ApplicationStatus.ASSIGNED,
+      archivedAt: options.archivedAt ?? null,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      decisionOutcome: null,
+      decidedAt: null,
+      decisionRationale: null,
+    },
+  };
+}
+
+function createUser(
+  id: string,
+  role: UserRole,
+  disabledAt: string | null = null,
+): AssignmentUser {
+  return {
+    id,
+    displayName: `${role} ${id}`,
+    role,
+    disabledAt,
+  };
+}
+
+function createAssignment(
+  options: {
+    id?: string;
+    applicationId?: string;
+    reviewerId?: string;
+    assignedById?: string;
+    removedAt?: string | null;
+    completedAt?: string | null;
+    reviewStatus?: ReviewStatus;
+  } = {},
+): FixtureAssignment {
+  return {
+    id: options.id ?? "fixture-assignment",
+    applicationId: options.applicationId ?? otherApplicationId,
+    reviewerId: options.reviewerId ?? reviewerId,
+    reviewerName: `Reviewer ${options.reviewerId ?? reviewerId}`,
+    assignedById: options.assignedById ?? programOfficerId,
+    dueDate,
+    dueDateRevision: 1,
+    assignedAt: "2026-12-01T10:00:00.000Z",
+    removedAt: options.removedAt ?? null,
+    completedAt: options.completedAt ?? null,
+    ...(options.reviewStatus !== undefined && {
+      reviewStatus: options.reviewStatus,
+    }),
+  };
+}
+
+function createMemoryRepository(options: {
+  applications?: StoredApplication[];
+  users?: AssignmentUser[];
+  assignments?: FixtureAssignment[];
+  conflicts?: string[];
+  failAssignmentTimeline?: boolean;
+} = {}) {
+  type State = {
+    applications: StoredApplication[];
+    users: AssignmentUser[];
+    assignments: FixtureAssignment[];
+    conflicts: string[];
+    statusEvents: ApplicationTimelineEvent[];
+    assignmentEvents: AssignmentTimelineEvent[];
+  };
+  let state: State = {
+    applications: options.applications ?? [createApplication()],
+    users: options.users ?? [
+      createUser(programOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(otherProgramOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(reviewerId, UserRole.REVIEWER),
+      createUser(disabledReviewerId, UserRole.REVIEWER, "2026-12-01T00:00:00Z"),
+    ],
+    assignments: options.assignments ?? [],
+    conflicts: options.conflicts ?? [],
+    statusEvents: [],
+    assignmentEvents: [],
+  };
+  const lockOrder: string[] = [];
+  const reviewerLocks = new Map<string, Promise<void>>();
+  let nextAssignmentId = 1;
+  let failAssignmentTimeline = options.failAssignmentTimeline ?? false;
+
+  function clone<T>(value: T): T {
+    return structuredClone(value);
+  }
+
+  async function acquireReviewerLock(reviewer: string): Promise<() => void> {
+    const previous = reviewerLocks.get(reviewer) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    reviewerLocks.set(reviewer, current);
+    await previous;
+    return () => {
+      release();
+      if (reviewerLocks.get(reviewer) === current) {
+        reviewerLocks.delete(reviewer);
+      }
+    };
+  }
+
+  const repository: AssignmentRepository = {
+    async findUser(id) {
+      const user = state.users.find((candidate) => candidate.id === id);
+      return user ? clone(user) : null;
+    },
+    async listOwnedApplicationAssignments(applicationId, ownerId) {
+      const app = state.applications.find(
+        (candidate) =>
+          candidate.record.id === applicationId &&
+          candidate.ownerId === ownerId,
+      );
+      if (!app) {
+        return null;
+      }
+      return clone(
+        state.assignments.filter(
+          (assignment) => assignment.applicationId === applicationId,
+        ),
+      );
+    },
+    async transaction<T>(
+      work: (transaction: AssignmentTransaction) => Promise<T>,
+    ): Promise<T> {
+      const working = clone(state);
+      const releases: Array<() => void> = [];
+      try {
+        const transaction: AssignmentTransaction = {
+          async lockApplication(id) {
+            lockOrder.push(`application:${id}`);
+          },
+          async lockReviewer(id) {
+            lockOrder.push(`reviewer:${id}`);
+            releases.push(await acquireReviewerLock(id));
+            working.assignments = clone(state.assignments);
+            working.conflicts = clone(state.conflicts);
+          },
+          async findUser(id) {
+            const user = working.users.find((candidate) => candidate.id === id);
+            return user ? clone(user) : null;
+          },
+          async findOwnedApplication(id, ownerId) {
+            const app = working.applications.find(
+              (candidate) =>
+                candidate.record.id === id && candidate.ownerId === ownerId,
+            );
+            return app ? clone(app.record) : null;
+          },
+          async countCompletedReviews() {
+            return 0;
+          },
+          async updateOwnedApplicationStatus(
+            id,
+            ownerId,
+            expectedStatus,
+            data: ApplicationStatusUpdate,
+          ) {
+            const app = working.applications.find(
+              (candidate) =>
+                candidate.record.id === id &&
+                candidate.ownerId === ownerId &&
+                candidate.record.status === expectedStatus &&
+                candidate.record.archivedAt === null,
+            );
+            if (!app) {
+              return null;
+            }
+            app.record = {
+              ...app.record,
+              status: data.status,
+              decisionOutcome: data.decisionOutcome,
+              decidedAt: data.decidedAt,
+              decisionRationale: data.decisionRationale,
+              updatedAt: now().toISOString(),
+            };
+            return clone(app.record);
+          },
+          async createTimelineEvent(event) {
+            working.statusEvents.push(clone(event));
+          },
+          async hasConflictDeclaration(appId, id) {
+            return working.conflicts.includes(`${appId}:${id}`);
+          },
+          async hasActiveAssignment(appId, id) {
+            return working.assignments.some(
+              (assignment) =>
+                assignment.applicationId === appId &&
+                assignment.reviewerId === id &&
+                assignment.removedAt === null &&
+                assignment.completedAt === null,
+            );
+          },
+          async countActiveAssignments(id) {
+            return working.assignments.filter(
+              (assignment) =>
+                assignment.reviewerId === id &&
+                assignment.removedAt === null &&
+                assignment.completedAt === null,
+            ).length;
+          },
+          async createAssignment(data) {
+            const user = working.users.find(
+              (candidate) => candidate.id === data.reviewerId,
+            );
+            assert.ok(user);
+            const assignment: FixtureAssignment = {
+              id: `created-assignment-${nextAssignmentId++}`,
+              applicationId: data.applicationId,
+              reviewerId: data.reviewerId,
+              reviewerName: user.displayName,
+              assignedById: data.assignedById,
+              dueDate: data.dueDate,
+              dueDateRevision: 1,
+              assignedAt: now().toISOString(),
+              removedAt: null,
+              completedAt: null,
+            };
+            working.assignments.push(assignment);
+            return clone(assignment);
+          },
+          async createAssignmentTimelineEvent(event) {
+            if (failAssignmentTimeline) {
+              throw new Error("Timeline unavailable.");
+            }
+            working.assignmentEvents.push(clone(event));
+          },
+        };
+
+        const result = await work(transaction);
+        state = working;
+        return result;
+      } finally {
+        for (const release of releases.reverse()) {
+          release();
+        }
+      }
+    },
+  };
+
+  return {
+    repository,
+    get state() {
+      return clone(state);
+    },
+    get lockOrder() {
+      return [...lockOrder];
+    },
+    setFailAssignmentTimeline(value: boolean) {
+      failAssignmentTimeline = value;
+    },
+  };
+}
+
+function service(repository: AssignmentRepository) {
+  return createAssignmentService(repository, now);
+}
+
+function createInput(reviewer = reviewerId) {
+  return { reviewerId: reviewer, dueDate };
+}
+
+test("creates an assignment, transitions SUBMITTED, and records both timeline events", async () => {
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({ status: ApplicationStatus.SUBMITTED }),
+    ],
+  });
+  const created = await service(memory.repository).createAssignment(
+    programOfficerId,
+    applicationId,
+    createInput(),
+  );
+  const state = memory.state;
+
+  assert.equal(created.applicationId, applicationId);
+  assert.equal(created.reviewerId, reviewerId);
+  assert.equal(created.assignedById, programOfficerId);
+  assert.equal(created.dueDate, dueDate);
+  assert.equal(
+    state.applications[0].record.status,
+    ApplicationStatus.ASSIGNED,
+  );
+  assert.deepEqual(
+    state.statusEvents.map((event) => event.payload),
+    [{ from: ApplicationStatus.SUBMITTED, to: ApplicationStatus.ASSIGNED }],
+  );
+  assert.equal(state.assignmentEvents.length, 1);
+  assert.deepEqual(state.assignmentEvents[0], {
+    applicationId,
+    actorId: programOfficerId,
+    assignmentEpisodeId: created.id,
+    eventType: TimelineEventType.REVIEWER_ASSIGNED,
+    payload: { reviewerId, dueDate },
+  });
+  assert.deepEqual(memory.lockOrder, [
+    `application:${applicationId}`,
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+  ]);
+});
+
+test("allows assignments to already ASSIGNED and UNDER_REVIEW applications", async () => {
+  for (const status of [
+    ApplicationStatus.ASSIGNED,
+    ApplicationStatus.UNDER_REVIEW,
+  ]) {
+    const memory = createMemoryRepository({
+      applications: [createApplication({ status })],
+    });
+    const created = await service(memory.repository).createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    );
+    assert.equal(created.applicationId, applicationId);
+    assert.equal(memory.state.applications[0].record.status, status);
+    assert.equal(memory.state.statusEvents.length, 0);
+    assert.deepEqual(memory.lockOrder, [
+      `application:${applicationId}`,
+      `reviewer:${reviewerId}`,
+    ]);
+  }
+});
+
+test("rejects applications that are not owned by the active Program Officer", async () => {
+  const memory = createMemoryRepository();
+
+  await assert.rejects(
+    service(memory.repository).createAssignment(
+      otherProgramOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    ApplicationNotFoundError,
+  );
+  assert.equal(memory.state.assignments.length, 0);
+});
+
+test("rejects inactive Program Officers, archived applications, and terminal statuses", async () => {
+  const disabledOfficer = createUser(
+    programOfficerId,
+    UserRole.PROGRAM_OFFICER,
+    "2026-12-01T00:00:00Z",
+  );
+  const disabledMemory = createMemoryRepository({
+    users: [disabledOfficer, createUser(reviewerId, UserRole.REVIEWER)],
+  });
+  await assert.rejects(
+    service(disabledMemory.repository).createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    ProgramOfficerRequiredError,
+  );
+
+  const archivedMemory = createMemoryRepository({
+    applications: [
+      createApplication({
+        status: ApplicationStatus.ASSIGNED,
+        archivedAt: "2026-12-01T00:00:00Z",
+      }),
+    ],
+  });
+  await assert.rejects(
+    service(archivedMemory.repository).createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    ArchivedApplicationAssignmentError,
+  );
+
+  const decidedMemory = createMemoryRepository({
+    applications: [createApplication({ status: ApplicationStatus.DECIDED })],
+  });
+  await assert.rejects(
+    service(decidedMemory.repository).createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    ApplicationNotAssignableError,
+  );
+});
+
+test("rejects disabled and wrong-role reviewer accounts", async () => {
+  for (const reviewer of [
+    createUser(
+      disabledReviewerId,
+      UserRole.REVIEWER,
+      "2026-12-01T00:00:00Z",
+    ),
+    createUser(disabledReviewerId, UserRole.PROGRAM_OFFICER),
+  ]) {
+    const memory = createMemoryRepository({
+      users: [
+        createUser(programOfficerId, UserRole.PROGRAM_OFFICER),
+        reviewer,
+      ],
+    });
+    await assert.rejects(
+      service(memory.repository).createAssignment(
+        programOfficerId,
+        applicationId,
+        createInput(disabledReviewerId),
+      ),
+      ReviewerNotEligibleError,
+    );
+    assert.equal(memory.state.assignments.length, 0);
+  }
+});
+
+test("rejects conflicts and duplicate active assignments", async () => {
+  const conflicted = createMemoryRepository({
+    conflicts: [`${applicationId}:${reviewerId}`],
+  });
+  await assert.rejects(
+    service(conflicted.repository).createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    ConflictPreventsAssignmentError,
+  );
+
+  const duplicate = createMemoryRepository({
+    assignments: [
+      createAssignment({ applicationId, reviewerId }),
+    ],
+  });
+  await assert.rejects(
+    service(duplicate.repository).createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    DuplicateActiveAssignmentError,
+  );
+});
+
+test("enforces five active slots and counts draft assignments", async () => {
+  const assignments = Array.from({ length: 5 }, (_, index) =>
+    createAssignment({
+      id: `active-${index}`,
+      reviewStatus: index === 4 ? ReviewStatus.DRAFT : undefined,
+    }),
+  );
+  const memory = createMemoryRepository({ assignments });
+
+  await assert.rejects(
+    service(memory.repository).createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    ReviewerAssignmentCapacityError,
+  );
+  assert.equal(memory.state.assignments.length, 5);
+});
+
+test("excludes completed and removed assignments from the active capacity", async () => {
+  const assignments = [
+    ...Array.from({ length: 4 }, (_, index) =>
+      createAssignment({ id: `active-${index}` }),
+    ),
+    createAssignment({
+      id: "completed",
+      completedAt: "2026-12-06T00:00:00Z",
+    }),
+    createAssignment({
+      id: "removed",
+      removedAt: "2026-12-06T00:00:00Z",
+    }),
+  ];
+  const memory = createMemoryRepository({ assignments });
+
+  await service(memory.repository).createAssignment(
+    programOfficerId,
+    applicationId,
+    createInput(),
+  );
+  assert.equal(
+    memory.state.assignments.filter(
+      (assignment) =>
+        assignment.removedAt === null && assignment.completedAt === null,
+    ).length,
+    5,
+  );
+});
+
+test("serializes concurrent assignments for the same reviewer at the capacity limit", async () => {
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({
+        id: applicationId,
+        status: ApplicationStatus.UNDER_REVIEW,
+      }),
+      createApplication({
+        id: otherApplicationId,
+        status: ApplicationStatus.UNDER_REVIEW,
+      }),
+    ],
+    assignments: Array.from({ length: 4 }, (_, index) =>
+      createAssignment({
+        id: `active-${index}`,
+        applicationId: `00000000-0000-4000-8000-${String(
+          100 + index,
+        ).padStart(12, "0")}`,
+      }),
+    ),
+  });
+  const assignmentService = service(memory.repository);
+
+  const results = await Promise.allSettled([
+    assignmentService.createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    assignmentService.createAssignment(
+      programOfficerId,
+      otherApplicationId,
+      createInput(),
+    ),
+  ]);
+
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(
+    results.filter(
+      (result) =>
+        result.status === "rejected" &&
+        result.reason instanceof ReviewerAssignmentCapacityError,
+    ).length,
+    1,
+  );
+  assert.equal(
+    memory.state.assignments.filter(
+      (assignment) =>
+        assignment.removedAt === null && assignment.completedAt === null,
+    ).length,
+    5,
+  );
+});
+
+test("rolls back the status transition and assignment when timeline creation fails", async () => {
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({ status: ApplicationStatus.SUBMITTED }),
+    ],
+    failAssignmentTimeline: true,
+  });
+
+  await assert.rejects(
+    service(memory.repository).createAssignment(
+      programOfficerId,
+      applicationId,
+      createInput(),
+    ),
+    /Timeline unavailable/,
+  );
+  assert.equal(
+    memory.state.applications[0].record.status,
+    ApplicationStatus.SUBMITTED,
+  );
+  assert.equal(memory.state.assignments.length, 0);
+  assert.equal(memory.state.statusEvents.length, 0);
+  assert.equal(memory.state.assignmentEvents.length, 0);
+});
+
+test("lists complete assignment history only for an active owning Program Officer", async () => {
+  const memory = createMemoryRepository({
+    assignments: [
+      createAssignment({ id: "active", applicationId }),
+      createAssignment({
+        id: "completed",
+        applicationId,
+        completedAt: "2026-12-06T00:00:00Z",
+      }),
+      createAssignment({
+        id: "removed",
+        applicationId,
+        removedAt: "2026-12-06T00:00:00Z",
+      }),
+    ],
+  });
+  const assignmentService = service(memory.repository);
+
+  const owned = await assignmentService.listApplicationAssignments(
+    programOfficerId,
+    applicationId,
+  );
+  const notOwned = await assignmentService.listApplicationAssignments(
+    otherProgramOfficerId,
+    applicationId,
+  );
+
+  assert.equal(owned?.length, 3);
+  assert.equal(notOwned, null);
+  await assert.rejects(
+    assignmentService.listApplicationAssignments(reviewerId, applicationId),
+    ProgramOfficerRequiredError,
+  );
+});

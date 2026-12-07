@@ -12,7 +12,7 @@ evidence. The detailed daily record is in [docs/daily-progress-log.md](docs/dail
 |---|---|---|
 | December 5 / Day 1 | Project foundation, scope, setup, stack, environment, and folder structure. | Historical completion is unverified. |
 | December 6 / Day 2 | Architecture, schema, migrations/constraints, and seed/demo data. | Repository setup, schema, and seed commits are dated December 6; no additional historical claims are made. |
-| December 7 / Day 3 | R1–R4 core platform work and R5 reviewer assignments. | R1–R4 complete and pushed. R5 is in progress; Step 1 is validated in the uncommitted worktree, with assignment functionality still pending. |
+| December 7 / Day 3 | R1–R4 core platform work and R5 reviewer assignments. | R1–R4 complete and pushed. R5 Step 1 is implemented, validated, committed, and pushed in `375fd1b`. Step 2 implements the backend assignment service, Prisma repository support, input validation, assignment creation with future due dates, five-active-assignment capacity enforcement, and owner-scoped assignment-history listing. Step 2 remains uncommitted and has not received final approval. Validation: 104 tests passed, 0 failed, 7 skipped; the opt-in Neon assignment rollback integration test passed; TypeScript and targeted ESLint passed. A production build has not been run for Step 2. |
 | December 8 / Day 4 | R6 search/filter/sort/pagination; R7 bulk assignment/CSV; R8 analytics; R9 timeline/comments; R10 overdue alerts. | Planned; not yet implemented. Remaining R5 work is still pending. |
 | December 9 / Day 5 | Deployment, environment verification, regression tests, evidence, final report, and submission. | Planned; not yet completed. |
 
@@ -52,7 +52,7 @@ Mark each honestly. Partial is fine — say what is partial.
 | 2 | Grant application management | Done | Implemented and tested; commit `0ed1fef`. |
 | 3 | Reviews and conflicts of interest | Done | Implemented and tested; commit `d83557d`. |
 | 4 | Strict application status lifecycle | Done | Implemented and tested; commit `b39a4b6`. |
-| 5 | Reviewer assignments | Partial | Lock-order Step 1 is validated but uncommitted. Assignment creation, capacity, due dates, removal, and PO management UI remain incomplete. |
+| 5 | Reviewer assignments | Partial | Step 1 lock ordering is implemented, validated, committed, and pushed in `375fd1b`. Step 2 backend assignment service, repository support, validation, creation, capacity enforcement, and owner-scoped history listing are implemented and tested in the uncommitted worktree; Step 2 has not received final approval, been committed, or been pushed. Remaining: assignment API routes, Program Officer assignment UI, due-date updates and append-only audit events, assignment removal, reviewer-facing due-date verification, live Neon concurrency verification, and a production build. |
 | 6 | Search, filtering, sorting, and pagination | Not done | Planned for Day 4. |
 | 7 | Bulk reviewer assignment and CSV export | Not done | Planned for Day 4. |
 | 8 | Dashboard analytics | Not done | Planned for Day 4. |
