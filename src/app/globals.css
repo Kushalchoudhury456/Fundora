@@ -1,26 +1,254 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --background: #f3f5f2;
+  --foreground: #17231e;
+  --surface: #ffffff;
+  --muted: #68766f;
+  --border: #e2e8e2;
+  --brand-primary: #123b35;
+  --brand-hover: #1b5148;
+  --accent: #c4e6a6;
+  --accent-soft: #eff7e9;
+  --card-radius: 1.25rem;
+  --card-shadow: 0 14px 36px -24px rgb(18 59 53 / 35%);
+  --shell-gutter: clamp(1rem, 3vw, 2.25rem);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-brand-primary: var(--brand-primary);
+  --color-brand-hover: var(--brand-hover);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --radius-card: var(--card-radius);
+  --shadow-card: var(--card-shadow);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer components {
+  .dashboard-gutter {
+    padding-inline: var(--shell-gutter);
+  }
+
+  .surface-card {
+    border: 1px solid var(--border);
+    border-radius: var(--card-radius);
+    background: var(--surface);
+    box-shadow: var(--card-shadow);
+  }
+
+  .button-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 0.75rem;
+    background: var(--brand-primary);
+    color: white;
+    font-weight: 600;
+    transition: background-color 150ms ease, opacity 150ms ease;
+  }
+
+  .button-primary:hover {
+    background: var(--brand-hover);
+  }
+
+  .button-primary:focus-visible,
+  .button-secondary:focus-visible,
+  .dashboard-nav-link:focus-visible,
+  .dashboard-mobile-nav-summary:focus-visible {
+    outline: 2px solid var(--brand-primary);
+    outline-offset: 3px;
+  }
+
+  .button-primary:disabled {
+    cursor: wait;
+    opacity: 0.7;
+  }
+
+  .button-secondary {
+    display: inline-flex;
+    min-height: 2.5rem;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: 0.75rem;
+    background: var(--surface);
+    padding: 0.5rem 0.875rem;
+    color: var(--foreground);
+    font-size: 0.875rem;
+    font-weight: 600;
+    transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+  }
+
+  .button-secondary:hover {
+    border-color: var(--brand-primary);
+    background: var(--accent-soft);
+    color: var(--brand-primary);
+  }
+
+  .button-secondary:disabled {
+    cursor: wait;
+    opacity: 0.6;
+  }
+
+  .dashboard-nav-link,
+  .dashboard-nav-disabled {
+    display: flex;
+    min-height: 2.75rem;
+    align-items: center;
+    gap: 0.75rem;
+    border-radius: 0.75rem;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+
+  .dashboard-nav-link {
+    color: rgb(255 255 255 / 72%);
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .dashboard-nav-link:hover,
+  .dashboard-nav-link[aria-current="page"] {
+    background: rgb(196 230 166 / 14%);
+    color: white;
+  }
+
+  .dashboard-nav-link[aria-current="page"] {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  .dashboard-nav-disabled {
+    color: rgb(255 255 255 / 42%);
+    cursor: default;
+  }
+
+  .dashboard-nav-status {
+    margin-left: auto;
+    border-radius: 9999px;
+    background: rgb(255 255 255 / 10%);
+    padding: 0.2rem 0.45rem;
+    color: rgb(255 255 255 / 62%);
+    font-size: 0.625rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .dashboard-sidebar {
+    display: none;
+  }
+
+  .dashboard-mobile-nav {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    border-bottom: 1px solid var(--border);
+    background: rgb(255 255 255 / 96%);
+    backdrop-filter: blur(12px);
+  }
+
+  .dashboard-mobile-nav-summary {
+    display: flex;
+    min-height: 4rem;
+    align-items: center;
+    padding-inline: var(--shell-gutter);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .dashboard-mobile-nav-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .dashboard-mobile-nav-panel {
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    max-height: calc(100dvh - 4rem);
+    overflow-y: auto;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    padding: 1rem var(--shell-gutter) 1.25rem;
+    box-shadow: var(--card-shadow);
+  }
+
+  .dashboard-mobile-nav .dashboard-nav-link,
+  .dashboard-mobile-nav .dashboard-nav-disabled {
+    color: var(--foreground);
+  }
+
+  .dashboard-mobile-nav .dashboard-nav-link:hover,
+  .dashboard-mobile-nav .dashboard-nav-link[aria-current="page"] {
+    background: var(--accent-soft);
+    color: var(--brand-primary);
+  }
+
+  .dashboard-mobile-nav .dashboard-nav-link[aria-current="page"] {
+    box-shadow: inset 3px 0 0 var(--brand-primary);
+  }
+
+  .dashboard-mobile-nav .dashboard-nav-disabled {
+    color: var(--muted);
+  }
+
+  .dashboard-mobile-nav .dashboard-nav-status {
+    background: var(--accent-soft);
+    color: var(--muted);
+  }
+
+  @media (min-width: 48rem) {
+    .dashboard-mobile-nav {
+      display: none;
+    }
+
+    .dashboard-sidebar {
+      position: sticky;
+      top: 0;
+      display: flex;
+      height: 100dvh;
+      flex-direction: column;
+      overflow-x: hidden;
+      background: var(--brand-primary);
+      padding: 1.25rem 0.75rem;
+    }
+  }
+
+  @media (min-width: 64rem) {
+    .dashboard-sidebar {
+      padding-inline: 1rem;
+    }
+
+    .dashboard-sidebar-brand {
+      gap: 0.75rem;
+    }
+  }
+
+  .dashboard-sidebar-brand {
+    display: flex;
+    min-height: 2.75rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.75rem;
+  }
+
+  @media (min-width: 64rem) {
+    .dashboard-sidebar-brand {
+      justify-content: flex-start;
+      padding-inline: 0.5rem;
+    }
   }
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
 }

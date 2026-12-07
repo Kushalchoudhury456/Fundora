@@ -29,7 +29,7 @@ export function LogoutButton() {
     <div className="flex flex-col items-end gap-2">
       <button
         aria-busy={isSigningOut}
-        className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition hover:border-emerald-800 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-wait disabled:opacity-60"
+        className="button-secondary"
         disabled={isSigningOut}
         onClick={signOut}
         type="button"

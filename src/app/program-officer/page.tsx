@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { UserRole } from "@/generated/prisma/enums";
 import { requirePageRole } from "@/lib/auth/page-auth";
+import { DashboardShell } from "@/app/_components/dashboard-shell";
 import { RoleLanding } from "@/app/_components/role-landing";
 
 export default function ProgramOfficerPage() {
@@ -21,5 +22,9 @@ export default function ProgramOfficerPage() {
 
 async function ProgramOfficerContent() {
   const user = await requirePageRole(UserRole.PROGRAM_OFFICER);
-  return <RoleLanding displayName={user.displayName} roleLabel="Program Officer" />;
+  return (
+    <DashboardShell activeItem="overview" user={user}>
+      <RoleLanding displayName={user.displayName} roleLabel="Program Officer" />
+    </DashboardShell>
+  );
 }

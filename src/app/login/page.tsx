@@ -7,7 +7,7 @@ import { LoginForm } from "./login-form";
 
 function LoginFallback() {
   return (
-    <main className="grid min-h-dvh place-items-center bg-[#f3f5f2] p-6">
+    <main className="grid min-h-dvh place-items-center bg-background p-6">
       <p className="text-sm font-medium text-slate-600">Loading secure sign-in…</p>
     </main>
   );
@@ -28,9 +28,9 @@ async function LoginPageContent() {
   }
 
   return (
-    <main className="min-h-dvh bg-[#f3f5f2] px-4 py-5 text-slate-950 sm:px-6 sm:py-8">
+    <main className="min-h-dvh bg-background px-4 py-5 text-foreground sm:px-6 sm:py-8">
       <div className="mx-auto grid min-h-[calc(100dvh-2.5rem)] max-w-6xl overflow-hidden rounded-[1.75rem] bg-white shadow-[0_28px_90px_-42px_rgba(15,48,38,0.42)] sm:min-h-[calc(100dvh-4rem)] lg:grid-cols-[1.04fr_0.96fr]">
-        <section className="relative flex min-h-64 flex-col justify-between overflow-hidden bg-[#123b35] px-7 py-7 text-white sm:px-10 sm:py-9 lg:min-h-[680px] lg:px-12 lg:py-11">
+        <section className="relative flex min-h-64 flex-col justify-between overflow-hidden bg-brand-primary px-7 py-7 text-white sm:px-10 sm:py-9 lg:min-h-[680px] lg:px-12 lg:py-11">
           <div
             aria-hidden="true"
             className="absolute -right-24 -top-28 size-80 rounded-full border border-white/10"
@@ -43,7 +43,7 @@ async function LoginPageContent() {
             className="relative inline-flex w-fit items-center gap-3 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
             href="/"
           >
-            <span className="grid size-10 place-items-center rounded-xl bg-[#c4e6a6] text-lg font-black text-[#123b35]">
+            <span className="grid size-10 place-items-center rounded-xl bg-accent text-lg font-black text-brand-primary">
               F
             </span>
             <span className="text-xl font-semibold tracking-tight">Fundora</span>

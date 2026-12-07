@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { UserRole } from "@/generated/prisma/enums";
 import { requirePageRole } from "@/lib/auth/page-auth";
+import { DashboardShell } from "@/app/_components/dashboard-shell";
 import { RoleLanding } from "@/app/_components/role-landing";
 
 export default function ReviewerPage() {
@@ -21,5 +22,9 @@ export default function ReviewerPage() {
 
 async function ReviewerContent() {
   const user = await requirePageRole(UserRole.REVIEWER);
-  return <RoleLanding displayName={user.displayName} roleLabel="Reviewer" />;
+  return (
+    <DashboardShell activeItem="overview" user={user}>
+      <RoleLanding displayName={user.displayName} roleLabel="Reviewer" />
+    </DashboardShell>
+  );
 }

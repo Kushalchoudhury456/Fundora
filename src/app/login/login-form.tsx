@@ -173,7 +173,7 @@ export function LoginForm() {
 
       <button
         aria-busy={isSubmitting}
-        className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-900 px-5 py-3.5 text-base font-semibold text-white shadow-sm transition hover:bg-emerald-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-800 disabled:cursor-wait disabled:opacity-70"
+        className="button-primary w-full px-5 py-3.5 text-base shadow-sm focus-visible:outline-offset-2"
         disabled={isSubmitting}
         type="submit"
       >

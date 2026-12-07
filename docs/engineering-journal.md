@@ -138,6 +138,26 @@ After this change, `npm test` passed all 28 tests (the preceding run had 27 befo
 oversized-body test), targeted ESLint passed, `npx tsc --noEmit` passed, and `npm run build`
 completed successfully.
 
+## Add a shared authenticated dashboard shell
+
+I kept authentication checks in the existing Program Officer and Reviewer server pages and
+composed both through a shared dashboard shell. The shell provides Fundora branding, a role
+context header, the current user's name and role, logout, and a responsive role-specific
+navigation. Overview remains linked to each existing protected page; destinations for
+Requirements 2–10 are noninteractive and marked “Coming soon,” with no placeholder metrics or
+grant records.
+
+The mobile navigation uses the native keyboard-operable `details` disclosure, so the shell and
+navigation remain Server Components. I retained the existing logout Client Component for its
+request state. Shared light-theme, brand, typography, spacing, surface, button, and navigation
+tokens now live in `globals.css`, and the body uses the already-loaded Geist font. The login
+screen now uses the shared background and brand tokens without changing its authentication flow.
+
+The navigation configuration test verifies the exact role-specific items and that only Overview
+has a destination. `npm test` passed all 29 tests, targeted ESLint passed, `npx tsc --noEmit`
+passed, and `npm run build` completed successfully. No dependency was added and no grant workflow
+or database behavior was changed.
+
 ## Still to learn and verify
 
 - Implement migrations for the SQL-only safeguards and test them against PostgreSQL.

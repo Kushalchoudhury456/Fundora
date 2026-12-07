@@ -1,6 +1,3 @@
-import Link from "next/link";
-import { LogoutButton } from "./logout-button";
-
 type RoleLandingProps = {
   displayName: string;
   roleLabel: string;
@@ -8,45 +5,60 @@ type RoleLandingProps = {
 
 export function RoleLanding({ displayName, roleLabel }: RoleLandingProps) {
   return (
-    <main className="min-h-dvh bg-[#f3f5f2] px-4 py-6 text-slate-950 sm:px-8 sm:py-10">
-      <div className="mx-auto max-w-5xl">
-        <header className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm sm:px-7">
-          <Link
-            aria-label="Fundora home"
-            className="inline-flex items-center gap-3 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-700"
-            href="/"
-          >
-            <span className="grid size-9 place-items-center rounded-xl bg-emerald-900 text-base font-black text-white">
-              F
-            </span>
-            <span className="text-lg font-semibold tracking-tight">Fundora</span>
-          </Link>
-          <div className="flex items-center gap-4">
-            <div className="hidden text-right sm:block">
-              <p className="text-sm font-semibold text-slate-900">{displayName}</p>
-              <p className="text-xs text-slate-500">{roleLabel}</p>
-            </div>
-            <LogoutButton />
-          </div>
-        </header>
-
-        <section className="mt-8 overflow-hidden rounded-[1.75rem] bg-[#123b35] px-7 py-10 text-white shadow-lg sm:mt-12 sm:px-12 sm:py-14">
-          <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#c4e6a6]">
-            {roleLabel} workspace
-          </p>
-          <h1 className="mt-4 max-w-2xl text-3xl font-semibold leading-tight tracking-tight sm:text-5xl">
-            Welcome, {displayName}.
-          </h1>
-          <p className="mt-5 max-w-xl text-sm leading-6 text-emerald-50/80 sm:text-base sm:leading-7">
-            Your account is securely signed in. Fundora&apos;s grant workflow
-            tools will be available here as they are built.
-          </p>
-        </section>
-
-        <p className="mt-6 px-1 text-sm text-slate-500">
-          Signed in with the {roleLabel.toLowerCase()} role.
+    <div className="space-y-7">
+      <section>
+        <p className="text-xs font-bold uppercase tracking-[0.16em] text-brand-primary">
+          {roleLabel} workspace
         </p>
-      </div>
-    </main>
+        <h2 className="mt-2 text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+          Welcome back, {displayName}
+        </h2>
+        <p className="mt-2 max-w-2xl text-sm leading-6 text-muted sm:text-base">
+          Your Fundora workspace is ready. Grant program tools will appear here
+          as they become available.
+        </p>
+      </section>
+
+      <section
+        aria-labelledby="workspace-status-title"
+        className="surface-card flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:p-8"
+      >
+        <span
+          aria-hidden="true"
+          className="grid size-12 shrink-0 place-items-center rounded-2xl bg-accent-soft text-brand-primary"
+        >
+          <svg
+            className="size-6"
+            fill="none"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="1.7"
+            viewBox="0 0 24 24"
+          >
+            <path d="M4 7.5h16M6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11A2.5 2.5 0 0 1 6.5 4Z" />
+            <path d="M8 12h8M8 15.5h5" />
+          </svg>
+        </span>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted">
+            Your overview
+          </p>
+          <h3
+            className="mt-1 text-lg font-semibold tracking-tight text-foreground"
+            id="workspace-status-title"
+          >
+            Your workspace is set up
+          </h3>
+          <p className="mt-1 text-sm leading-6 text-muted">
+            We&apos;re building the grant-management tools for this workspace.
+            No application or review data is shown here yet.
+          </p>
+        </div>
+        <span className="inline-flex w-fit shrink-0 items-center rounded-full bg-accent-soft px-3 py-1.5 text-xs font-semibold text-brand-primary sm:ml-auto">
+          Coming soon
+        </span>
+      </section>
+    </div>
   );
 }

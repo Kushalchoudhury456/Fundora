@@ -147,3 +147,17 @@ requests with 413 before JSON parsing or credential lookup.
 The latest validation after adding the focused body-limit test passed: `npm test` reported 28
 passed and 0 failed (the prior run before this additional test had 27 passed), targeted ESLint
 passed, `npx tsc --noEmit` passed, and `npm run build` passed.
+
+## Implement the shared dashboard shell
+
+I authorized the shared Program Officer and Reviewer dashboard shell while keeping Requirements
+2–10 out of scope. The AI agent added a shared server-rendered shell, role-specific typed
+navigation, a responsive keyboard-operable mobile disclosure, user profile and logout header,
+and a simple overview placeholder without invented metrics or application data. Both pages retain
+their existing `requirePageRole` checks. Future navigation entries are disabled and marked
+“Coming soon”; login and authentication behavior remain unchanged.
+
+The existing Tailwind and Next.js dependencies were reused. Global design tokens were added and
+the body font was aligned with the loaded Geist font. The navigation configuration test was added
+to the existing test command. Validation passed: 29 tests, targeted ESLint, project-wide
+TypeScript checking, and the production build.
