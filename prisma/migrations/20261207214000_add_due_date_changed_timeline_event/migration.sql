@@ -1,0 +1,1 @@
+ALTER TYPE "TimelineEventType" ADD VALUE 'DUE_DATE_CHANGED';

@@ -15,6 +15,7 @@ import {
 import {
   assertAssignmentIdentifier,
   parseCreateAssignmentInput,
+  parseUpdateAssignmentDueDateInput,
 } from "./validation";
 
 export const MAX_ACTIVE_REVIEWER_ASSIGNMENTS = 5;
@@ -39,12 +40,28 @@ export type AssignmentRecord = {
   completedAt: string | null;
 };
 
+export type OwnedAssignmentDueDateRecord = AssignmentRecord & {
+  applicationArchivedAt: string | null;
+};
+
 export type AssignmentTimelineEvent = {
   applicationId: string;
   actorId: string;
   assignmentEpisodeId: string;
   eventType: typeof TimelineEventType.REVIEWER_ASSIGNED;
   payload: { reviewerId: string; dueDate: string };
+};
+
+export type AssignmentDueDateTimelineEvent = {
+  applicationId: string;
+  actorId: string;
+  assignmentEpisodeId: string;
+  eventType: typeof TimelineEventType.DUE_DATE_CHANGED;
+  payload: {
+    previousDueDate: string;
+    newDueDate: string;
+    dueDateRevision: number;
+  };
 };
 
 export type AssignmentCreateData = {
@@ -54,14 +71,32 @@ export type AssignmentCreateData = {
   dueDate: string;
 };
 
+export type AssignmentDueDateUpdateData = {
+  applicationId: string;
+  assignmentEpisodeId: string;
+  expectedRevision: number;
+  dueDate: string;
+};
+
 export interface AssignmentTransaction
   extends ApplicationLifecycleTransaction,
     ReviewerConflictTransaction {
   findUser(id: string): Promise<AssignmentUser | null>;
+  findOwnedAssignment(
+    applicationId: string,
+    assignmentEpisodeId: string,
+    programOfficerId: string,
+  ): Promise<OwnedAssignmentDueDateRecord | null>;
   hasActiveAssignment(applicationId: string, reviewerId: string): Promise<boolean>;
   countActiveAssignments(reviewerId: string): Promise<number>;
   createAssignment(data: AssignmentCreateData): Promise<AssignmentRecord>;
+  updateAssignmentDueDate(
+    data: AssignmentDueDateUpdateData,
+  ): Promise<AssignmentRecord | null>;
   createAssignmentTimelineEvent(event: AssignmentTimelineEvent): Promise<void>;
+  createAssignmentDueDateTimelineEvent(
+    event: AssignmentDueDateTimelineEvent,
+  ): Promise<void>;
 }
 
 export interface AssignmentRepository {
@@ -84,7 +119,7 @@ export class ProgramOfficerRequiredError extends Error {
 
 export class ArchivedApplicationAssignmentError extends Error {
   constructor() {
-    super("Archived applications cannot receive reviewer assignments.");
+    super("Archived applications cannot receive or modify reviewer assignments.");
     this.name = "ArchivedApplicationAssignmentError";
   }
 }
@@ -119,6 +154,27 @@ export class ReviewerAssignmentCapacityError extends Error {
   }
 }
 
+export class AssignmentNotFoundError extends Error {
+  constructor() {
+    super("The assignment is not available.");
+    this.name = "AssignmentNotFoundError";
+  }
+}
+
+export class AssignmentNotActiveError extends Error {
+  constructor() {
+    super("Only active assignments can have their due date changed.");
+    this.name = "AssignmentNotActiveError";
+  }
+}
+
+export class AssignmentDueDateUpdateConflictError extends Error {
+  constructor() {
+    super("The assignment changed before its due date could be updated.");
+    this.name = "AssignmentDueDateUpdateConflictError";
+  }
+}
+
 function isActiveProgramOfficer(user: AssignmentUser | null): boolean {
   return (
     user?.role === UserRole.PROGRAM_OFFICER && user.disabledAt === null
@@ -127,6 +183,23 @@ function isActiveProgramOfficer(user: AssignmentUser | null): boolean {
 
 function isActiveReviewer(user: AssignmentUser | null): boolean {
   return user?.role === UserRole.REVIEWER && user.disabledAt === null;
+}
+
+function toAssignmentRecord(
+  assignment: OwnedAssignmentDueDateRecord,
+): AssignmentRecord {
+  return {
+    id: assignment.id,
+    applicationId: assignment.applicationId,
+    reviewerId: assignment.reviewerId,
+    reviewerName: assignment.reviewerName,
+    assignedById: assignment.assignedById,
+    dueDate: assignment.dueDate,
+    dueDateRevision: assignment.dueDateRevision,
+    assignedAt: assignment.assignedAt,
+    removedAt: assignment.removedAt,
+    completedAt: assignment.completedAt,
+  };
 }
 
 function isAssignableStatus(status: ApplicationStatus): boolean {
@@ -228,6 +301,74 @@ export function createAssignmentService(
           },
         });
         return assignment;
+      });
+    },
+
+    updateAssignmentDueDate(
+      programOfficerId: string,
+      applicationId: string,
+      assignmentEpisodeId: string,
+      input: unknown,
+    ): Promise<AssignmentRecord> {
+      assertAssignmentIdentifier(programOfficerId, "programOfficerId");
+      assertAssignmentIdentifier(applicationId, "applicationId");
+      assertAssignmentIdentifier(assignmentEpisodeId, "assignmentEpisodeId");
+      const parsedInput = parseUpdateAssignmentDueDateInput(input, now());
+
+      return repository.transaction(async (transaction) => {
+        await transaction.lockApplication(applicationId);
+        const programOfficer = await transaction.findUser(programOfficerId);
+        if (!isActiveProgramOfficer(programOfficer)) {
+          throw new ProgramOfficerRequiredError();
+        }
+
+        const assignment = await transaction.findOwnedAssignment(
+          applicationId,
+          assignmentEpisodeId,
+          programOfficerId,
+        );
+        if (!assignment) {
+          throw new AssignmentNotFoundError();
+        }
+
+        await transaction.lockReviewer(assignment.reviewerId);
+        if (assignment.applicationArchivedAt !== null) {
+          throw new ArchivedApplicationAssignmentError();
+        }
+        if (assignment.removedAt !== null || assignment.completedAt !== null) {
+          throw new AssignmentNotActiveError();
+        }
+
+        const validatedInput = parseUpdateAssignmentDueDateInput(
+          parsedInput,
+          now(),
+        );
+        if (validatedInput.dueDate === assignment.dueDate) {
+          return toAssignmentRecord(assignment);
+        }
+
+        const updatedAssignment = await transaction.updateAssignmentDueDate({
+          applicationId,
+          assignmentEpisodeId,
+          expectedRevision: assignment.dueDateRevision,
+          dueDate: validatedInput.dueDate,
+        });
+        if (!updatedAssignment) {
+          throw new AssignmentDueDateUpdateConflictError();
+        }
+
+        await transaction.createAssignmentDueDateTimelineEvent({
+          applicationId,
+          actorId: programOfficerId,
+          assignmentEpisodeId,
+          eventType: TimelineEventType.DUE_DATE_CHANGED,
+          payload: {
+            previousDueDate: assignment.dueDate,
+            newDueDate: updatedAssignment.dueDate,
+            dueDateRevision: updatedAssignment.dueDateRevision,
+          },
+        });
+        return updatedAssignment;
       });
     },
 

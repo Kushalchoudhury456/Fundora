@@ -5,11 +5,14 @@ import { createApplicationTransaction } from "@/lib/grant-applications/prisma-re
 import { prisma } from "@/lib/prisma";
 import type {
   AssignmentCreateData,
+  AssignmentDueDateTimelineEvent,
+  AssignmentDueDateUpdateData,
   AssignmentRecord,
   AssignmentRepository,
   AssignmentTimelineEvent,
   AssignmentTransaction,
   AssignmentUser,
+  OwnedAssignmentDueDateRecord,
 } from "./service";
 
 const assignmentSelect = {
@@ -85,6 +88,30 @@ export function createAssignmentTransaction(
       const user = await findUser(transaction, id);
       return user ? toAssignmentUser(user) : null;
     },
+    async findOwnedAssignment(
+      applicationId,
+      assignmentEpisodeId,
+      programOfficerId,
+    ): Promise<OwnedAssignmentDueDateRecord | null> {
+      const assignment = await transaction.reviewerAssignmentEpisode.findFirst({
+        where: {
+          id: assignmentEpisodeId,
+          applicationId,
+          application: { ownerId: programOfficerId },
+        },
+        select: {
+          ...assignmentSelect,
+          application: { select: { archivedAt: true } },
+        },
+      });
+      return assignment
+        ? {
+            ...toAssignmentRecord(assignment),
+            applicationArchivedAt:
+              assignment.application.archivedAt?.toISOString() ?? null,
+          }
+        : null;
+    },
     async hasConflictDeclaration(applicationId, reviewerId) {
       const conflict = await transaction.conflictDeclaration.findUnique({
         where: {
@@ -127,7 +154,45 @@ export function createAssignmentTransaction(
       });
       return toAssignmentRecord(assignment);
     },
+    async updateAssignmentDueDate(data: AssignmentDueDateUpdateData) {
+      const result = await transaction.reviewerAssignmentEpisode.updateMany({
+        where: {
+          id: data.assignmentEpisodeId,
+          applicationId: data.applicationId,
+          dueDateRevision: data.expectedRevision,
+          removedAt: null,
+          completedAt: null,
+        },
+        data: {
+          dueDate: new Date(`${data.dueDate}T00:00:00.000Z`),
+          dueDateRevision: { increment: 1 },
+        },
+      });
+      if (result.count !== 1) {
+        return null;
+      }
+
+      const assignment =
+        await transaction.reviewerAssignmentEpisode.findUnique({
+          where: { id: data.assignmentEpisodeId },
+          select: assignmentSelect,
+        });
+      return assignment ? toAssignmentRecord(assignment) : null;
+    },
     async createAssignmentTimelineEvent(event: AssignmentTimelineEvent) {
+      await transaction.timelineEvent.create({
+        data: {
+          applicationId: event.applicationId,
+          actorId: event.actorId,
+          assignmentEpisodeId: event.assignmentEpisodeId,
+          eventType: event.eventType,
+          payload: event.payload,
+        },
+      });
+    },
+    async createAssignmentDueDateTimelineEvent(
+      event: AssignmentDueDateTimelineEvent,
+    ) {
       await transaction.timelineEvent.create({
         data: {
           applicationId: event.applicationId,

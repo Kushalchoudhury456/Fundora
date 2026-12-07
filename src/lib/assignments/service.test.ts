@@ -17,12 +17,15 @@ import {
 } from "@/lib/reviews/assignment-eligibility";
 import {
   ArchivedApplicationAssignmentError,
+  AssignmentNotActiveError,
+  AssignmentNotFoundError,
   ApplicationNotAssignableError,
   createAssignmentService,
   DuplicateActiveAssignmentError,
   ProgramOfficerRequiredError,
   ReviewerAssignmentCapacityError,
   ReviewerNotEligibleError,
+  type AssignmentDueDateTimelineEvent,
   type AssignmentRecord,
   type AssignmentRepository,
   type AssignmentTimelineEvent,
@@ -36,6 +39,7 @@ const reviewerId = "00000000-0000-4000-8000-000000000020";
 const disabledReviewerId = "00000000-0000-4000-8000-000000000021";
 const applicationId = "00000000-0000-4000-8000-000000000030";
 const otherApplicationId = "00000000-0000-4000-8000-000000000031";
+const dueDateAssignmentId = "00000000-0000-4000-8000-000000000032";
 const dueDate = "2026-12-08";
 const now = () => new Date("2026-12-07T20:00:00.000Z");
 
@@ -128,6 +132,7 @@ function createMemoryRepository(options: {
   assignments?: FixtureAssignment[];
   conflicts?: string[];
   failAssignmentTimeline?: boolean;
+  failDueDateTimeline?: boolean;
 } = {}) {
   type State = {
     applications: StoredApplication[];
@@ -136,6 +141,7 @@ function createMemoryRepository(options: {
     conflicts: string[];
     statusEvents: ApplicationTimelineEvent[];
     assignmentEvents: AssignmentTimelineEvent[];
+    dueDateEvents: AssignmentDueDateTimelineEvent[];
   };
   let state: State = {
     applications: options.applications ?? [createApplication()],
@@ -149,11 +155,13 @@ function createMemoryRepository(options: {
     conflicts: options.conflicts ?? [],
     statusEvents: [],
     assignmentEvents: [],
+    dueDateEvents: [],
   };
   const lockOrder: string[] = [];
   const reviewerLocks = new Map<string, Promise<void>>();
   let nextAssignmentId = 1;
   let failAssignmentTimeline = options.failAssignmentTimeline ?? false;
+  let failDueDateTimeline = options.failDueDateTimeline ?? false;
 
   function clone<T>(value: T): T {
     return structuredClone(value);
@@ -214,6 +222,27 @@ function createMemoryRepository(options: {
           async findUser(id) {
             const user = working.users.find((candidate) => candidate.id === id);
             return user ? clone(user) : null;
+          },
+          async findOwnedAssignment(appId, assignmentEpisodeId, ownerId) {
+            const app = working.applications.find(
+              (candidate) =>
+                candidate.record.id === appId &&
+                candidate.ownerId === ownerId,
+            );
+            if (!app) {
+              return null;
+            }
+            const assignment = working.assignments.find(
+              (candidate) =>
+                candidate.id === assignmentEpisodeId &&
+                candidate.applicationId === appId,
+            );
+            return assignment
+              ? {
+                  ...clone(assignment),
+                  applicationArchivedAt: app.record.archivedAt,
+                }
+              : null;
           },
           async findOwnedApplication(id, ownerId) {
             const app = working.applications.find(
@@ -294,11 +323,33 @@ function createMemoryRepository(options: {
             working.assignments.push(assignment);
             return clone(assignment);
           },
+          async updateAssignmentDueDate(data) {
+            const assignment = working.assignments.find(
+              (candidate) =>
+                candidate.id === data.assignmentEpisodeId &&
+                candidate.applicationId === data.applicationId &&
+                candidate.dueDateRevision === data.expectedRevision &&
+                candidate.removedAt === null &&
+                candidate.completedAt === null,
+            );
+            if (!assignment) {
+              return null;
+            }
+            assignment.dueDate = data.dueDate;
+            assignment.dueDateRevision += 1;
+            return clone(assignment);
+          },
           async createAssignmentTimelineEvent(event) {
             if (failAssignmentTimeline) {
               throw new Error("Timeline unavailable.");
             }
             working.assignmentEvents.push(clone(event));
+          },
+          async createAssignmentDueDateTimelineEvent(event) {
+            if (failDueDateTimeline) {
+              throw new Error("Due-date timeline unavailable.");
+            }
+            working.dueDateEvents.push(clone(event));
           },
         };
 
@@ -323,6 +374,9 @@ function createMemoryRepository(options: {
     },
     setFailAssignmentTimeline(value: boolean) {
       failAssignmentTimeline = value;
+    },
+    setFailDueDateTimeline(value: boolean) {
+      failDueDateTimeline = value;
     },
   };
 }
@@ -677,4 +731,211 @@ test("lists complete assignment history only for an active owning Program Office
     assignmentService.listApplicationAssignments(reviewerId, applicationId),
     ProgramOfficerRequiredError,
   );
+});
+
+test("updates due dates with revisions, append-only events, and application-first locks", async () => {
+  const memory = createMemoryRepository({
+    assignments: [createAssignment({ id: dueDateAssignmentId, applicationId })],
+  });
+  const assignmentService = service(memory.repository);
+
+  const first = await assignmentService.updateAssignmentDueDate(
+    programOfficerId,
+    applicationId,
+    dueDateAssignmentId,
+    { dueDate: "2026-12-09" },
+  );
+  const second = await assignmentService.updateAssignmentDueDate(
+    programOfficerId,
+    applicationId,
+    dueDateAssignmentId,
+    { dueDate: "2026-12-10" },
+  );
+
+  assert.equal(first.dueDate, "2026-12-09");
+  assert.equal(first.dueDateRevision, 2);
+  assert.equal(second.dueDate, "2026-12-10");
+  assert.equal(second.dueDateRevision, 3);
+  assert.deepEqual(memory.state.dueDateEvents, [
+    {
+      applicationId,
+      actorId: programOfficerId,
+      assignmentEpisodeId: dueDateAssignmentId,
+      eventType: TimelineEventType.DUE_DATE_CHANGED,
+      payload: {
+        previousDueDate: dueDate,
+        newDueDate: "2026-12-09",
+        dueDateRevision: 2,
+      },
+    },
+    {
+      applicationId,
+      actorId: programOfficerId,
+      assignmentEpisodeId: dueDateAssignmentId,
+      eventType: TimelineEventType.DUE_DATE_CHANGED,
+      payload: {
+        previousDueDate: "2026-12-09",
+        newDueDate: "2026-12-10",
+        dueDateRevision: 3,
+      },
+    },
+  ]);
+  assert.notEqual(second.dueDateRevision, 1);
+  assert.deepEqual(memory.lockOrder, [
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+  ]);
+});
+
+test("requires an active owning Program Officer for due-date changes", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+  const assignmentService = service(memory.repository);
+
+  await assert.rejects(
+    assignmentService.updateAssignmentDueDate(
+      otherProgramOfficerId,
+      applicationId,
+      assignment.id,
+      { dueDate: "2026-12-09" },
+    ),
+    AssignmentNotFoundError,
+  );
+  await assert.rejects(
+    assignmentService.updateAssignmentDueDate(
+      reviewerId,
+      applicationId,
+      assignment.id,
+      { dueDate: "2026-12-09" },
+    ),
+    ProgramOfficerRequiredError,
+  );
+
+  const disabledOfficer = createMemoryRepository({
+    users: [
+      createUser(
+        programOfficerId,
+        UserRole.PROGRAM_OFFICER,
+        "2026-12-01T00:00:00Z",
+      ),
+      createUser(reviewerId, UserRole.REVIEWER),
+    ],
+    assignments: [assignment],
+  });
+  await assert.rejects(
+    service(disabledOfficer.repository).updateAssignmentDueDate(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+      { dueDate: "2026-12-09" },
+    ),
+    ProgramOfficerRequiredError,
+  );
+  assert.equal(memory.state.dueDateEvents.length, 0);
+});
+
+test("does not change completed or removed assignment due dates", async () => {
+  for (const lifecycle of [
+    { completedAt: "2026-12-06T00:00:00Z" },
+    { removedAt: "2026-12-06T00:00:00Z" },
+  ]) {
+    const assignment = createAssignment({
+      id: dueDateAssignmentId,
+      applicationId,
+      ...lifecycle,
+    });
+    const memory = createMemoryRepository({ assignments: [assignment] });
+
+    await assert.rejects(
+      service(memory.repository).updateAssignmentDueDate(
+        programOfficerId,
+        applicationId,
+        assignment.id,
+        { dueDate: "2026-12-09" },
+      ),
+      AssignmentNotActiveError,
+    );
+    assert.deepEqual(memory.state.assignments[0], assignment);
+    assert.equal(memory.state.dueDateEvents.length, 0);
+  }
+});
+
+test("rejects due-date changes for archived applications without changing history", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({
+        status: ApplicationStatus.UNDER_REVIEW,
+        archivedAt: "2026-12-06T00:00:00Z",
+      }),
+    ],
+    assignments: [assignment],
+  });
+
+  await assert.rejects(
+    service(memory.repository).updateAssignmentDueDate(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+      { dueDate: "2026-12-09" },
+    ),
+    ArchivedApplicationAssignmentError,
+  );
+  assert.deepEqual(memory.state.assignments[0], assignment);
+  assert.equal(memory.state.assignments[0].dueDate, dueDate);
+  assert.equal(memory.state.assignments[0].dueDateRevision, 1);
+  assert.deepEqual(memory.state.dueDateEvents, []);
+  assert.deepEqual(memory.lockOrder, [
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+  ]);
+});
+
+test("rolls back due-date and revision changes when its timeline event fails", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({
+    assignments: [assignment],
+    failDueDateTimeline: true,
+  });
+
+  await assert.rejects(
+    service(memory.repository).updateAssignmentDueDate(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+      { dueDate: "2026-12-09" },
+    ),
+    /Due-date timeline unavailable/,
+  );
+  assert.deepEqual(memory.state.assignments[0], assignment);
+  assert.equal(memory.state.dueDateEvents.length, 0);
+});
+
+test("does not create a revision for an unchanged due date", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+
+  const result = await service(memory.repository).updateAssignmentDueDate(
+    programOfficerId,
+    applicationId,
+    assignment.id,
+    { dueDate },
+  );
+
+  assert.deepEqual(result, assignment);
+  assert.equal(memory.state.dueDateEvents.length, 0);
 });

@@ -163,8 +163,8 @@ or database behavior was changed.
 ## Still to learn and verify
 
 - Test the existing SQL-only safeguards against PostgreSQL.
-- Implement the reviewer-cap transaction and verify lock behavior with the configured Neon
-  adapter, including simultaneous assignments and conflict declarations.
+- Verify reviewer-cap concurrency and application/reviewer lock behavior against Neon, including
+  simultaneous assignments and conflict declarations.
 - Test the lifecycle operations, review completion, decisions, alert behavior, and remaining
   requirements.
 - Record a genuinely reversed decision only if an accepted or proposed choice is later changed
@@ -295,5 +295,40 @@ assignment, and timeline writes roll back together. `npx tsc --noEmit` and targe
 The service unit tests cover ownership and eligibility, capacity and episode counting, lifecycle
 transition, timeline rollback, and concurrent requests serialized by the reviewer-lock contract.
 The Neon test does not yet verify a simultaneous capacity race against the live database.
-Assignment API routes, Program Officer assignment UI, due-date changes and their audit events,
-assignment removal, and the remaining R5 verification are still pending; R5 remains in progress.
+The due-date update service and audit events are implemented in R5 Step 3. Assignment API routes,
+Program Officer assignment UI, assignment removal, and remaining R5 verification are still
+pending; R5 remains in progress.
+
+## Requirement 5, Step 3: due-date revisions and audit events
+
+I added a Program Officer due-date update service using the existing assignment transaction and
+Prisma repository. The operation validates a strict future date-only value, checks the active
+Program Officer and application ownership, and rejects archived applications and completed or
+removed assignment episodes. It locks the application first and then the reviewer, matching the
+R3/R5 lock order and serializing the update with review completion and COI removal.
+
+Each actual date change uses a conditional update that requires the expected due-date revision and
+an active episode, sets the new date, and increments `dueDateRevision` in the same transaction as
+an append-only timeline event. The event records the application and assignment episode through
+its columns, the authenticated Program Officer as `actorId`, and previous date, new date, and new
+revision in its payload. If the event insert fails, the date and revision roll back. Repeating the
+current due date is an idempotent no-op and creates no revision or event.
+
+The existing timeline event types had no suitable meaning for this audit action, so I added
+`DUE_DATE_CHANGED` and the additive migration
+`20261207214000_add_due_date_changed_timeline_event`. I validated the Prisma schema and generated
+the client; I did not apply the migration to Neon. The existing `AlertDismissal.dismissedRevision`
+model remains unchanged: a new revision no longer matches an older dismissal. I found no overdue
+alert query or service in the repository, so visible alert reappearance remains unimplemented and
+must be verified with R10 rather than claimed here.
+
+After the archived-application regression test was added, Copilot reported that the focused
+assignment tests passed 21 tests with 0 failures. I ran `npm test`; it reported 120 total tests,
+119 passed, 0 failed, and 1 skipped. The skipped test is the Neon due-date revision/timeline
+rollback probe, which requires applying the pending `DUE_DATE_CHANGED` migration. I independently
+ran `npx tsc --noEmit` and `npm run lint` without errors, and `npm run build` succeeded. Copilot
+earlier reported that the opt-in Neon assignment tests passed 2 probes
+(assignment creation/rollback and archived-assignment rejection) with 1 skipped due-date rollback
+probe. Copilot also reported successful Prisma validation and `git diff --check` results. I have
+not applied the migration to Neon. Assignment API routes, Program Officer UI, assignment removal,
+and live Neon verification of the due-date transaction remain pending. No seed data was changed.
