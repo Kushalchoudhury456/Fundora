@@ -17,8 +17,10 @@ import {
 } from "@/lib/reviews/assignment-eligibility";
 import {
   ArchivedApplicationAssignmentError,
+  AssignmentNotRemovableError,
   AssignmentNotActiveError,
   AssignmentNotFoundError,
+  AssignmentRemovalConflictError,
   ApplicationNotAssignableError,
   createAssignmentService,
   DuplicateActiveAssignmentError,
@@ -28,6 +30,7 @@ import {
   type AssignmentDueDateTimelineEvent,
   type AssignmentRecord,
   type AssignmentRepository,
+  type AssignmentRemovalTimelineEvent,
   type AssignmentTimelineEvent,
   type AssignmentTransaction,
   type AssignmentUser,
@@ -133,6 +136,8 @@ function createMemoryRepository(options: {
   conflicts?: string[];
   failAssignmentTimeline?: boolean;
   failDueDateTimeline?: boolean;
+  failRemovalTimeline?: boolean;
+  returnNullOnRemoval?: boolean;
 } = {}) {
   type State = {
     applications: StoredApplication[];
@@ -142,6 +147,7 @@ function createMemoryRepository(options: {
     statusEvents: ApplicationTimelineEvent[];
     assignmentEvents: AssignmentTimelineEvent[];
     dueDateEvents: AssignmentDueDateTimelineEvent[];
+    removalEvents: AssignmentRemovalTimelineEvent[];
   };
   let state: State = {
     applications: options.applications ?? [createApplication()],
@@ -156,12 +162,15 @@ function createMemoryRepository(options: {
     statusEvents: [],
     assignmentEvents: [],
     dueDateEvents: [],
+    removalEvents: [],
   };
   const lockOrder: string[] = [];
   const reviewerLocks = new Map<string, Promise<void>>();
   let nextAssignmentId = 1;
   let failAssignmentTimeline = options.failAssignmentTimeline ?? false;
   let failDueDateTimeline = options.failDueDateTimeline ?? false;
+  let failRemovalTimeline = options.failRemovalTimeline ?? false;
+  const returnNullOnRemoval = options.returnNullOnRemoval ?? false;
 
   function clone<T>(value: T): T {
     return structuredClone(value);
@@ -339,6 +348,23 @@ function createMemoryRepository(options: {
             assignment.dueDateRevision += 1;
             return clone(assignment);
           },
+          async removeActiveAssignment(data) {
+            if (returnNullOnRemoval) {
+              return null;
+            }
+            const assignment = working.assignments.find(
+              (candidate) =>
+                candidate.id === data.assignmentEpisodeId &&
+                candidate.applicationId === data.applicationId &&
+                candidate.removedAt === null &&
+                candidate.completedAt === null,
+            );
+            if (!assignment) {
+              return null;
+            }
+            assignment.removedAt = data.removedAt;
+            return clone(assignment);
+          },
           async createAssignmentTimelineEvent(event) {
             if (failAssignmentTimeline) {
               throw new Error("Timeline unavailable.");
@@ -350,6 +376,12 @@ function createMemoryRepository(options: {
               throw new Error("Due-date timeline unavailable.");
             }
             working.dueDateEvents.push(clone(event));
+          },
+          async createAssignmentRemovalTimelineEvent(event) {
+            if (failRemovalTimeline) {
+              throw new Error("Removal timeline unavailable.");
+            }
+            working.removalEvents.push(clone(event));
           },
         };
 
@@ -377,6 +409,9 @@ function createMemoryRepository(options: {
     },
     setFailDueDateTimeline(value: boolean) {
       failDueDateTimeline = value;
+    },
+    setFailRemovalTimeline(value: boolean) {
+      failRemovalTimeline = value;
     },
   };
 }
@@ -938,4 +973,246 @@ test("does not create a revision for an unchanged due date", async () => {
 
   assert.deepEqual(result, assignment);
   assert.equal(memory.state.dueDateEvents.length, 0);
+});
+
+test("removes an active assignment without deleting its history and appends an event", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+
+  const removed = await service(memory.repository).removeAssignment(
+    programOfficerId,
+    applicationId,
+    assignment.id,
+  );
+
+  assert.equal(removed.id, assignment.id);
+  assert.equal(removed.removedAt, now().toISOString());
+  assert.equal(removed.completedAt, null);
+  assert.equal(memory.state.assignments.length, 1);
+  assert.equal(memory.state.assignments[0].removedAt, now().toISOString());
+  assert.equal(
+    memory.state.assignments.filter(
+      (candidate) =>
+        candidate.removedAt === null && candidate.completedAt === null,
+    ).length,
+    0,
+  );
+  assert.deepEqual(memory.state.removalEvents, [
+    {
+      applicationId,
+      actorId: programOfficerId,
+      assignmentEpisodeId: assignment.id,
+      eventType: TimelineEventType.REVIEWER_REMOVED,
+      payload: { reason: "program_officer" },
+    },
+  ]);
+  assert.deepEqual(memory.lockOrder, [
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+  ]);
+});
+
+test("requires an active owning Program Officer to remove an assignment", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+  const assignmentService = service(memory.repository);
+
+  await assert.rejects(
+    assignmentService.removeAssignment(
+      otherProgramOfficerId,
+      applicationId,
+      assignment.id,
+    ),
+    AssignmentNotFoundError,
+  );
+  await assert.rejects(
+    assignmentService.removeAssignment(reviewerId, applicationId, assignment.id),
+    ProgramOfficerRequiredError,
+  );
+
+  const disabledOfficer = createMemoryRepository({
+    users: [
+      createUser(
+        programOfficerId,
+        UserRole.PROGRAM_OFFICER,
+        "2026-12-01T00:00:00Z",
+      ),
+      createUser(reviewerId, UserRole.REVIEWER),
+    ],
+    assignments: [assignment],
+  });
+  await assert.rejects(
+    service(disabledOfficer.repository).removeAssignment(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+    ),
+    ProgramOfficerRequiredError,
+  );
+  assert.deepEqual(memory.state.assignments[0], assignment);
+  assert.deepEqual(memory.state.removalEvents, []);
+  assert.deepEqual(disabledOfficer.state.assignments[0], assignment);
+  assert.deepEqual(disabledOfficer.state.removalEvents, []);
+});
+
+test("rejects removals for archived applications without changing assignment history", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({
+        status: ApplicationStatus.UNDER_REVIEW,
+        archivedAt: "2026-12-06T00:00:00Z",
+      }),
+    ],
+    assignments: [assignment],
+  });
+
+  await assert.rejects(
+    service(memory.repository).removeAssignment(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+    ),
+    ArchivedApplicationAssignmentError,
+  );
+  assert.deepEqual(memory.state.assignments[0], assignment);
+  assert.deepEqual(memory.state.removalEvents, []);
+  assert.deepEqual(memory.lockOrder, [
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+  ]);
+});
+
+test("rejects missing, already removed, and completed assignments", async () => {
+  const active = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const missing = createMemoryRepository({ assignments: [active] });
+  await assert.rejects(
+    service(missing.repository).removeAssignment(
+      programOfficerId,
+      applicationId,
+      "00000000-0000-4000-8000-000000000099",
+    ),
+    AssignmentNotFoundError,
+  );
+
+  for (const assignment of [
+    createAssignment({
+      id: dueDateAssignmentId,
+      applicationId,
+      removedAt: "2026-12-06T00:00:00.000Z",
+    }),
+    createAssignment({
+      id: dueDateAssignmentId,
+      applicationId,
+      completedAt: "2026-12-06T00:00:00.000Z",
+    }),
+  ]) {
+    const memory = createMemoryRepository({ assignments: [assignment] });
+    await assert.rejects(
+      service(memory.repository).removeAssignment(
+        programOfficerId,
+        applicationId,
+        assignment.id,
+      ),
+      AssignmentNotRemovableError,
+    );
+    assert.deepEqual(memory.state.assignments[0], assignment);
+    assert.deepEqual(memory.state.removalEvents, []);
+  }
+});
+
+test("rejects when the conditional removal update finds no active assignment", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({
+    assignments: [assignment],
+    returnNullOnRemoval: true,
+  });
+
+  await assert.rejects(
+    service(memory.repository).removeAssignment(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+    ),
+    AssignmentRemovalConflictError,
+  );
+  assert.deepEqual(memory.state.assignments[0], assignment);
+  assert.deepEqual(memory.state.removalEvents, []);
+});
+
+test("rolls back assignment removal when the timeline event fails", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({
+    assignments: [assignment],
+    failRemovalTimeline: true,
+  });
+
+  await assert.rejects(
+    service(memory.repository).removeAssignment(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+    ),
+    /Removal timeline unavailable/,
+  );
+  assert.deepEqual(memory.state.assignments[0], assignment);
+  assert.deepEqual(memory.state.removalEvents, []);
+});
+
+test("serializes concurrent removal attempts and preserves one audit event", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+  const assignmentService = service(memory.repository);
+
+  const results = await Promise.allSettled([
+    assignmentService.removeAssignment(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+    ),
+    assignmentService.removeAssignment(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+    ),
+  ]);
+
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  const rejected = results.find((result) => result.status === "rejected");
+  assert.ok(rejected && rejected.reason instanceof AssignmentRemovalConflictError);
+  assert.equal(memory.state.assignments.length, 1);
+  assert.notEqual(memory.state.assignments[0].removedAt, null);
+  assert.equal(memory.state.removalEvents.length, 1);
+
+  await assert.rejects(
+    assignmentService.removeAssignment(
+      programOfficerId,
+      applicationId,
+      assignment.id,
+    ),
+    AssignmentNotRemovableError,
+  );
+  assert.equal(memory.state.removalEvents.length, 1);
 });

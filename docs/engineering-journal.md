@@ -295,9 +295,10 @@ assignment, and timeline writes roll back together. `npx tsc --noEmit` and targe
 The service unit tests cover ownership and eligibility, capacity and episode counting, lifecycle
 transition, timeline rollback, and concurrent requests serialized by the reviewer-lock contract.
 The Neon test does not yet verify a simultaneous capacity race against the live database.
-The due-date update service and audit events are implemented in R5 Step 3. Assignment API routes,
-Program Officer assignment UI, assignment removal, and remaining R5 verification are still
-pending; R5 remains in progress.
+The due-date update service and audit events are implemented in R5 Step 3. At the end of Step 2,
+assignment API routes, Program Officer assignment UI, assignment removal, and remaining R5
+verification were still pending; see Step 4 below for the removal implementation. R5 remains in
+progress.
 
 ## Requirement 5, Step 3: due-date revisions and audit events
 
@@ -330,5 +331,33 @@ ran `npx tsc --noEmit` and `npm run lint` without errors, and `npm run build` su
 earlier reported that the opt-in Neon assignment tests passed 2 probes
 (assignment creation/rollback and archived-assignment rejection) with 1 skipped due-date rollback
 probe. Copilot also reported successful Prisma validation and `git diff --check` results. I have
-not applied the migration to Neon. Assignment API routes, Program Officer UI, assignment removal,
-and live Neon verification of the due-date transaction remain pending. No seed data was changed.
+not applied the migration to Neon. At the Step 3 checkpoint, assignment API routes, Program
+Officer UI, and assignment removal remained pending; see Step 4 below for removal. Live Neon
+verification of the due-date transaction also remains pending. No seed data was changed.
+
+## Requirement 5, Step 4: Program Officer assignment removal
+
+I added `removeAssignment` to the existing assignment service and Prisma transaction repository.
+The service requires an active Program Officer, scopes the assignment to that officer's application,
+and rejects archived applications, missing episodes, already removed episodes, and completed
+episodes. It locks the application first and the assigned reviewer second, using the existing
+transaction-bound lock abstractions.
+
+The repository conditionally sets only `removedAt`, requiring both `removedAt` and `completedAt` to
+be null for the same assignment and application. This preserves the episode and its historical
+fields, releases its active-assignment capacity, and prevents removal from updating an assignment
+that has already been marked completed. The same transaction appends the existing `REVIEWER_REMOVED` event with
+the Program Officer as actor, the application and assignment episode in the event columns, and
+`program_officer` as the reason. A failed event insert rolls back the removal.
+
+I reused the existing `REVIEWER_REMOVED` enum value and did not add a schema change or migration.
+The separate `DUE_DATE_CHANGED` migration remains unapplied to Neon. The removal service and
+repository do not add API routes or UI; those and live Neon due-date and removal-concurrency
+verification remain pending, so R5 is still incomplete.
+
+The focused assignment service tests passed 24 tests with 0 failures. I ran `npm test`; it reported
+128 total, 127 passed, 0 failed, and 1 skipped. The Neon assignment-removal and timeline rollback
+integration test passed. The only skipped test was the Neon due-date revision/timeline rollback
+probe because the `DUE_DATE_CHANGED` migration has not yet been applied. `npx tsc --noEmit` and
+`npm run lint` completed without errors, and `npm run build` succeeded. I have not applied the
+migration to Neon, and live due-date verification remains pending.

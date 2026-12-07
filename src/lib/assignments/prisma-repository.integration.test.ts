@@ -339,6 +339,97 @@ test(
 );
 
 test(
+  "Neon assignment removal and its timeline event roll back atomically",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    const [{ prisma }, { assignmentRepository, createAssignmentTransaction }] =
+      await Promise.all([
+        import("@/lib/prisma"),
+        import("./prisma-repository"),
+      ]);
+    const { createAssignmentService } = await import("./service");
+    const fixture = await findActiveAssignmentFixture(prisma);
+    assert.ok(
+      fixture,
+      "The database needs an active assignment owned by an enabled Program Officer.",
+    );
+
+    const [before, eventsBefore] = await Promise.all([
+      prisma.reviewerAssignmentEpisode.findUniqueOrThrow({
+        where: { id: fixture.id },
+        select: { removedAt: true, completedAt: true },
+      }),
+      prisma.timelineEvent.count({
+        where: {
+          assignmentEpisodeId: fixture.id,
+          eventType: TimelineEventType.REVIEWER_REMOVED,
+        },
+      }),
+    ]);
+    class RollbackProbe extends Error {}
+
+    await assert.rejects(
+      prisma.$transaction(
+        async (databaseTransaction) => {
+          const repository: AssignmentRepository = {
+            ...assignmentRepository,
+            transaction: (work) =>
+              work(createAssignmentTransaction(databaseTransaction)),
+          };
+          const removed = await createAssignmentService(repository).removeAssignment(
+            fixture.programOfficerId,
+            fixture.applicationId,
+            fixture.id,
+          );
+          assert.ok(removed.removedAt);
+          assert.equal(removed.completedAt, null);
+
+          const event = await databaseTransaction.timelineEvent.findFirst({
+            where: {
+              applicationId: fixture.applicationId,
+              assignmentEpisodeId: fixture.id,
+              eventType: TimelineEventType.REVIEWER_REMOVED,
+            },
+            orderBy: { createdAt: "desc" },
+            select: {
+              applicationId: true,
+              actorId: true,
+              assignmentEpisodeId: true,
+              payload: true,
+            },
+          });
+          assert.deepEqual(event, {
+            applicationId: fixture.applicationId,
+            actorId: fixture.programOfficerId,
+            assignmentEpisodeId: fixture.id,
+            payload: { reason: "program_officer" },
+          });
+          throw new RollbackProbe();
+        },
+        { maxWait: 10_000, timeout: 15_000 },
+      ),
+      RollbackProbe,
+    );
+
+    const [after, eventsAfter] = await Promise.all([
+      prisma.reviewerAssignmentEpisode.findUniqueOrThrow({
+        where: { id: fixture.id },
+        select: { removedAt: true, completedAt: true },
+      }),
+      prisma.timelineEvent.count({
+        where: {
+          assignmentEpisodeId: fixture.id,
+          eventType: TimelineEventType.REVIEWER_REMOVED,
+        },
+      }),
+    ]);
+    assert.deepEqual(after, before);
+    assert.equal(eventsAfter, eventsBefore);
+  },
+);
+
+test(
   "Neon due-date revision and timeline writes roll back atomically",
   { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
   async (context) => {

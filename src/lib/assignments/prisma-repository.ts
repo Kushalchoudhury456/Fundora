@@ -7,6 +7,8 @@ import type {
   AssignmentCreateData,
   AssignmentDueDateTimelineEvent,
   AssignmentDueDateUpdateData,
+  AssignmentRemovalData,
+  AssignmentRemovalTimelineEvent,
   AssignmentRecord,
   AssignmentRepository,
   AssignmentTimelineEvent,
@@ -179,6 +181,27 @@ export function createAssignmentTransaction(
         });
       return assignment ? toAssignmentRecord(assignment) : null;
     },
+    async removeActiveAssignment(data: AssignmentRemovalData) {
+      const result = await transaction.reviewerAssignmentEpisode.updateMany({
+        where: {
+          id: data.assignmentEpisodeId,
+          applicationId: data.applicationId,
+          removedAt: null,
+          completedAt: null,
+        },
+        data: { removedAt: new Date(data.removedAt) },
+      });
+      if (result.count !== 1) {
+        return null;
+      }
+
+      const assignment =
+        await transaction.reviewerAssignmentEpisode.findUnique({
+          where: { id: data.assignmentEpisodeId },
+          select: assignmentSelect,
+        });
+      return assignment ? toAssignmentRecord(assignment) : null;
+    },
     async createAssignmentTimelineEvent(event: AssignmentTimelineEvent) {
       await transaction.timelineEvent.create({
         data: {
@@ -192,6 +215,19 @@ export function createAssignmentTransaction(
     },
     async createAssignmentDueDateTimelineEvent(
       event: AssignmentDueDateTimelineEvent,
+    ) {
+      await transaction.timelineEvent.create({
+        data: {
+          applicationId: event.applicationId,
+          actorId: event.actorId,
+          assignmentEpisodeId: event.assignmentEpisodeId,
+          eventType: event.eventType,
+          payload: event.payload,
+        },
+      });
+    },
+    async createAssignmentRemovalTimelineEvent(
+      event: AssignmentRemovalTimelineEvent,
     ) {
       await transaction.timelineEvent.create({
         data: {

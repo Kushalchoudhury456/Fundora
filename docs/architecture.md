@@ -20,26 +20,28 @@ in [decisions.md](decisions.md).
 
 ## Target request flow: assigning a reviewer
 
-R5's backend services now support assignment creation and due-date changes. Their API routes and
-management UI remain future work; the transaction-bound contract is:
+R5's backend services now support assignment creation, due-date changes, and removal. Their API
+routes and management UI remain future work; the transaction-bound contract is:
 
 1. A signed-in Program Officer creates an assignment with an application, reviewer, and due date,
-   or requests a due-date change for an existing assignment episode.
+   requests a due-date change, or removes an active assignment episode.
 2. A server handler authenticates the session, checks the PO role, validates the request, and
    derives the actor from the session rather than trusting client-supplied identity.
 3. In one Prisma interactive transaction, lock the application row first. On assignment creation,
    if it is `SUBMITTED`, call the transaction-bound `transitionApplicationStatusInTransaction`
    helper to move it to `ASSIGNED` and append `STATUS_CHANGED`; if it is already `ASSIGNED` or
    `UNDER_REVIEW`, preserve that status without emitting a duplicate transition. A due-date change
-   does not alter application workflow status.
+   or removal does not alter application workflow status.
 4. While still holding the application lock, lock the reviewer row with the shared reviewer-lock
-   contract. This application-then-reviewer order is required for operations that need both locks.
+   contract. Due-date changes and removals use this same application-then-reviewer order.
 5. On creation, check conflicts, duplicate/current assignment, and count only assignment episodes
    where `removedAt IS NULL AND completedAt IS NULL`. Archived applications count under DEC-002.
 6. On creation, create the assignment episode and append `REVIEWER_ASSIGNED` atomically. On a
    due-date change, require an active episode on an unarchived application, increment
    `dueDateRevision`, and append `DUE_DATE_CHANGED` with the previous and new date in the same
-   transaction. Any failure rolls back all related writes.
+   transaction. On removal, set `removedAt` only for an active, incomplete episode and append the
+   existing `REVIEWER_REMOVED` event with actor and assignment episode context. Any failure rolls
+   back all related writes.
 7. Return a specific result for the UI to display.
 
 The R4 lifecycle helper locks and validates the application row inside the caller's transaction.
@@ -49,8 +51,8 @@ reviewer-second order: `saveDraft`, `completeReview`, and `declareConflict` use 
 helper before reading or changing assignment, review, or COI records. The review transaction
 adapter delegates its application lock to the existing grant-application transaction adapter.
 This keeps the lifecycle lock implementation shared without adding a service-layer dependency
-cycle. Assignment creation and due-date changes use this same order. The five-assignment check is
-not implemented in the schema; the partial unique index remains a custom-SQL safeguard.
+cycle. Assignment creation, due-date changes, and removal use this same order. The five-assignment
+check is not implemented in the schema; the partial unique index remains a custom-SQL safeguard.
 
 ## Assignment coverage
 
@@ -60,7 +62,7 @@ not implemented in the schema; the partial unique index remains a custom-SQL saf
 | 2. Application CRUD, archive and restore | Owner-scoped APIs and pages, validation, database pagination, and transactional application timeline events are implemented. |
 | 3. Reviews, scores, completion and COI | Drafts, scoring, completion, COI, transactional timeline/notification writes, owner-scoped PO visibility, and reviewer access revocation are implemented. |
 | 4. Status lifecycle and three-review gate | Owner-scoped status API, centralized transition policy, application-row locking, decision metadata, timeline events, three-review gate, and Program Officer controls are implemented and tested. No migration was needed. |
-| 5. Assignments, capacity and due dates | Backend creation/listing and due-date update services enforce owner scope, capacity, active-episode rules, revision increments, and transactional timeline events. The `DUE_DATE_CHANGED` migration is pending application; assignment API/UI, removal, and live Neon due-date verification remain pending. |
+| 5. Assignments, capacity and due dates | Backend creation/listing, due-date update, and removal services enforce owner scope, active-episode rules, capacity, revision increments, soft removal, and transactional timeline events. The `DUE_DATE_CHANGED` migration is pending application; assignment API/UI and live Neon due-date/removal verification remain pending. |
 | 6. Server-side search, filters, sorting and pagination | Some supporting indexes exist; query and UI behavior are not implemented. |
 | 7. Bulk assignment and CSV export | Supporting round, assignment and review models exist; bulk operation and export are not implemented. |
 | 8. Dashboard analytics | Data fields support planned metrics; aggregation and dashboard UI are not implemented. |
@@ -91,5 +93,5 @@ The existing PostgreSQL safeguards enforce score bounds, completed-review immuta
 assignment history, and append-only timeline behavior. Review completion and setting the
 corresponding assignment episode's `completedAt` are atomic. Status changes and their timeline
 events are also atomic, with the application row locked for lifecycle validation. The status
-graph is enforced by the shared server-side lifecycle service. R5 assignment API/UI and removal,
-and Requirements 6–10, remain incomplete.
+graph is enforced by the shared server-side lifecycle service. R5 assignment API/UI and live Neon
+due-date/removal verification, and Requirements 6–10, remain incomplete.

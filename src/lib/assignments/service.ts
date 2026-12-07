@@ -64,6 +64,14 @@ export type AssignmentDueDateTimelineEvent = {
   };
 };
 
+export type AssignmentRemovalTimelineEvent = {
+  applicationId: string;
+  actorId: string;
+  assignmentEpisodeId: string;
+  eventType: typeof TimelineEventType.REVIEWER_REMOVED;
+  payload: { reason: "program_officer" };
+};
+
 export type AssignmentCreateData = {
   applicationId: string;
   reviewerId: string;
@@ -76,6 +84,12 @@ export type AssignmentDueDateUpdateData = {
   assignmentEpisodeId: string;
   expectedRevision: number;
   dueDate: string;
+};
+
+export type AssignmentRemovalData = {
+  applicationId: string;
+  assignmentEpisodeId: string;
+  removedAt: string;
 };
 
 export interface AssignmentTransaction
@@ -93,9 +107,15 @@ export interface AssignmentTransaction
   updateAssignmentDueDate(
     data: AssignmentDueDateUpdateData,
   ): Promise<AssignmentRecord | null>;
+  removeActiveAssignment(
+    data: AssignmentRemovalData,
+  ): Promise<AssignmentRecord | null>;
   createAssignmentTimelineEvent(event: AssignmentTimelineEvent): Promise<void>;
   createAssignmentDueDateTimelineEvent(
     event: AssignmentDueDateTimelineEvent,
+  ): Promise<void>;
+  createAssignmentRemovalTimelineEvent(
+    event: AssignmentRemovalTimelineEvent,
   ): Promise<void>;
 }
 
@@ -168,10 +188,24 @@ export class AssignmentNotActiveError extends Error {
   }
 }
 
+export class AssignmentNotRemovableError extends Error {
+  constructor() {
+    super("Only active, incomplete assignments can be removed.");
+    this.name = "AssignmentNotRemovableError";
+  }
+}
+
 export class AssignmentDueDateUpdateConflictError extends Error {
   constructor() {
     super("The assignment changed before its due date could be updated.");
     this.name = "AssignmentDueDateUpdateConflictError";
+  }
+}
+
+export class AssignmentRemovalConflictError extends Error {
+  constructor() {
+    super("The assignment changed before it could be removed.");
+    this.name = "AssignmentRemovalConflictError";
   }
 }
 
@@ -369,6 +403,59 @@ export function createAssignmentService(
           },
         });
         return updatedAssignment;
+      });
+    },
+
+    removeAssignment(
+      programOfficerId: string,
+      applicationId: string,
+      assignmentEpisodeId: string,
+    ): Promise<AssignmentRecord> {
+      assertAssignmentIdentifier(programOfficerId, "programOfficerId");
+      assertAssignmentIdentifier(applicationId, "applicationId");
+      assertAssignmentIdentifier(assignmentEpisodeId, "assignmentEpisodeId");
+
+      return repository.transaction(async (transaction) => {
+        await transaction.lockApplication(applicationId);
+        const programOfficer = await transaction.findUser(programOfficerId);
+        if (!isActiveProgramOfficer(programOfficer)) {
+          throw new ProgramOfficerRequiredError();
+        }
+
+        const assignment = await transaction.findOwnedAssignment(
+          applicationId,
+          assignmentEpisodeId,
+          programOfficerId,
+        );
+        if (!assignment) {
+          throw new AssignmentNotFoundError();
+        }
+
+        await transaction.lockReviewer(assignment.reviewerId);
+        if (assignment.applicationArchivedAt !== null) {
+          throw new ArchivedApplicationAssignmentError();
+        }
+        if (assignment.removedAt !== null || assignment.completedAt !== null) {
+          throw new AssignmentNotRemovableError();
+        }
+
+        const removedAssignment = await transaction.removeActiveAssignment({
+          applicationId,
+          assignmentEpisodeId,
+          removedAt: now().toISOString(),
+        });
+        if (!removedAssignment) {
+          throw new AssignmentRemovalConflictError();
+        }
+
+        await transaction.createAssignmentRemovalTimelineEvent({
+          applicationId,
+          actorId: programOfficerId,
+          assignmentEpisodeId,
+          eventType: TimelineEventType.REVIEWER_REMOVED,
+          payload: { reason: "program_officer" },
+        });
+        return removedAssignment;
       });
     },
 
