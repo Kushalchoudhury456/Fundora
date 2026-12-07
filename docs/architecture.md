@@ -39,10 +39,13 @@ Assignment management remains future work. R5 should follow this transaction-bou
 
 The R4 lifecycle helper locks and validates the application row inside the caller's transaction.
 R5 must call it using the same Prisma transaction client as assignment creation, before acquiring
-the reviewer lock. The COI path currently locks only the reviewer row, so it does not form a
-reverse lock order. All assignment-creation and conflict-declaration paths must use the shared
-reviewer-lock contract. The five-assignment check is not implemented in the schema; the partial
-unique index remains a custom-SQL safeguard.
+the reviewer lock. I standardized the R3 review mutations on the same application-first,
+reviewer-second order: `saveDraft`, `completeReview`, and `declareConflict` use the shared lock
+helper before reading or changing assignment, review, or COI records. The review transaction
+adapter delegates its application lock to the existing grant-application transaction adapter.
+This keeps the lifecycle lock implementation shared without adding a service-layer dependency
+cycle. R5 assignment creation must use this same order in its transaction. The five-assignment
+check is not implemented in the schema; the partial unique index remains a custom-SQL safeguard.
 
 ## Assignment coverage
 

@@ -2,6 +2,7 @@ import "server-only";
 
 import { ApplicationStatus, ReviewStatus } from "@/generated/prisma/enums";
 import { Prisma } from "@/generated/prisma/client";
+import { createApplicationTransaction } from "@/lib/grant-applications/prisma-repository";
 import { prisma } from "@/lib/prisma";
 import type {
   AssignmentRecord,
@@ -169,6 +170,11 @@ export function createReviewTransaction(
   transaction: Prisma.TransactionClient,
 ): ReviewTransaction {
   return {
+    async lockApplication(applicationId) {
+      await createApplicationTransaction(transaction).lockApplication(
+        applicationId,
+      );
+    },
     async lockReviewer(reviewerId) {
       await transaction.$queryRaw(
         Prisma.sql`SELECT "id" FROM "users" WHERE "id" = ${reviewerId}::uuid FOR UPDATE`,

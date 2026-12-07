@@ -8,6 +8,7 @@ export interface ConflictDeclarationReader {
 }
 
 export interface ReviewerConflictTransaction extends ConflictDeclarationReader {
+  lockApplication(applicationId: string): Promise<void>;
   lockReviewer(reviewerId: string): Promise<void>;
 }
 
@@ -28,9 +29,11 @@ export async function assertNoConflictForAssignment(
   }
 }
 
-export async function lockReviewerForAssignment(
+export async function lockApplicationAndReviewer(
   transaction: ReviewerConflictTransaction,
+  applicationId: string,
   reviewerId: string,
 ): Promise<void> {
+  await transaction.lockApplication(applicationId);
   await transaction.lockReviewer(reviewerId);
 }

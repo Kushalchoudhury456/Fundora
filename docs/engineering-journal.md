@@ -255,3 +255,17 @@ skipped, including the Neon lifecycle rollback/row-lock test and existing R3 int
 `npx prisma validate --config prisma7.config.ts`, `npx tsc --noEmit`, targeted ESLint on changed
 files, and `npm run build` also passed. The Neon probes rolled back all lifecycle writes. I did not
 change seed data, create a migration, or commit.
+
+## Standardizing application and reviewer lock order
+
+I updated `saveDraft`, `completeReview`, and `declareConflict` to acquire the application row
+before the reviewer row. A shared review lock helper enforces that order, and the review Prisma
+transaction adapter delegates the application lock to the existing grant-application transaction
+adapter. This reuses the R4 row-lock implementation without adding a service-layer dependency
+cycle. The changes preserve R3's assignment eligibility, COI removal, draft/history preservation,
+notification, and completed-review behavior; no schema or migration change was needed.
+
+Verification: `npm test` reported 90 passed, 0 failed, and 6 skipped. With
+`FUNDORA_DATABASE_INTEGRATION=1`, all 3 review Neon integration tests passed; the integration
+probes rolled their database writes back. `npx tsc --noEmit` and targeted ESLint on the changed
+review files also passed.

@@ -8,7 +8,7 @@ import {
 import {
   assertNoConflictForAssignment,
   ConflictPreventsAssignmentError,
-  lockReviewerForAssignment,
+  lockApplicationAndReviewer,
 } from "./assignment-eligibility";
 import {
   createReviewService,
@@ -119,6 +119,7 @@ function createMemoryRepository(options: {
     events: [],
     notifications: [],
   };
+  const lockOrder: string[] = [];
   let nextRecord = 1;
   const notificationFailures = options.failNotification ?? false;
   const timelineFailures = options.failTimeline ?? false;
@@ -253,7 +254,14 @@ function createMemoryRepository(options: {
     ): Promise<T> {
       const working = clone(state);
       const transaction: ReviewTransaction = {
-        async lockReviewer() {},
+        async lockApplication(id) {
+          assert.equal(id, applicationId);
+          lockOrder.push("application");
+        },
+        async lockReviewer(id) {
+          assert.equal(id, reviewerId);
+          lockOrder.push("reviewer");
+        },
         async hasConflictDeclaration(appId, id) {
           return working.conflicts.includes(`${appId}:${id}`);
         },
@@ -405,6 +413,7 @@ function createMemoryRepository(options: {
 
   return {
     repository,
+    lockOrder,
     get state() {
       return clone(state);
     },
@@ -437,6 +446,12 @@ test("saves and resumes one editable draft for an active assignment", async () =
   assert.equal(created.id, updated.id);
   assert.equal(updated.feasibilityScore, 2);
   assert.equal(memory.state.reviews.length, 1);
+  assert.deepEqual(memory.lockOrder, [
+    "application",
+    "reviewer",
+    "application",
+    "reviewer",
+  ]);
 });
 
 test("completion updates the review and assignment atomically and prevents edits", async () => {
@@ -448,6 +463,7 @@ test("completion updates the review and assignment atomically and prevents edits
     completedInput,
   );
 
+  assert.deepEqual(memory.lockOrder, ["application", "reviewer"]);
   assert.equal(review.status, ReviewStatus.COMPLETED);
   assert.ok(review.completedAt);
   assert.ok(memory.state.assignments[0].completedAt);
@@ -547,6 +563,7 @@ test("COI removes only the incomplete assignment and preserves its draft", async
   );
   const state = memory.state;
 
+  assert.deepEqual(memory.lockOrder, ["application", "reviewer"]);
   assert.equal(result.assignmentRemoved, true);
   assert.ok(state.assignments[0].removedAt);
   assert.equal(state.assignments[0].completedAt, null);
@@ -675,18 +692,23 @@ test("Program Officer notifications are owner-scoped and can be marked read", as
 });
 
 test("shared assignment policy rejects a reviewer with an existing COI", async () => {
-  let lockedReviewerId = "";
+  const lockOrder: string[] = [];
   const reader = {
+    async lockApplication(id: string) {
+      assert.equal(id, applicationId);
+      lockOrder.push("application");
+    },
     async lockReviewer(id: string) {
-      lockedReviewerId = id;
+      assert.equal(id, reviewerId);
+      lockOrder.push("reviewer");
     },
     async hasConflictDeclaration(appId: string, id: string) {
       return appId === applicationId && id === reviewerId;
     },
   };
 
-  await lockReviewerForAssignment(reader, reviewerId);
-  assert.equal(lockedReviewerId, reviewerId);
+  await lockApplicationAndReviewer(reader, applicationId, reviewerId);
+  assert.deepEqual(lockOrder, ["application", "reviewer"]);
   await assert.rejects(
     assertNoConflictForAssignment(reader, applicationId, reviewerId),
     ConflictPreventsAssignmentError,

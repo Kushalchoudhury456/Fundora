@@ -6,7 +6,7 @@ import {
 import {
   assertNoConflictForAssignment,
   ConflictPreventsAssignmentError,
-  lockReviewerForAssignment,
+  lockApplicationAndReviewer,
   type ConflictDeclarationReader,
 } from "./assignment-eligibility";
 import type {
@@ -88,6 +88,7 @@ export type TimelineEventInput = {
 };
 
 export interface ReviewTransaction extends ConflictDeclarationReader {
+  lockApplication(applicationId: string): Promise<void>;
   lockReviewer(reviewerId: string): Promise<void>;
   findActiveAssignment(
     applicationId: string,
@@ -279,7 +280,11 @@ export function createReviewService(repository: ReviewRepository) {
       input: ReviewDraftInput,
     ) {
       return repository.transaction(async (transaction) => {
-        await lockReviewerForAssignment(transaction, reviewerId);
+        await lockApplicationAndReviewer(
+          transaction,
+          applicationId,
+          reviewerId,
+        );
         const assignment = await requireActiveAssignment(
           transaction,
           applicationId,
@@ -311,7 +316,11 @@ export function createReviewService(repository: ReviewRepository) {
     ) {
       assertCompletionInput(input);
       return repository.transaction(async (transaction) => {
-        await lockReviewerForAssignment(transaction, reviewerId);
+        await lockApplicationAndReviewer(
+          transaction,
+          applicationId,
+          reviewerId,
+        );
         const assignment = await requireActiveAssignment(
           transaction,
           applicationId,
@@ -364,7 +373,11 @@ export function createReviewService(repository: ReviewRepository) {
       }
 
       return repository.transaction(async (transaction) => {
-        await lockReviewerForAssignment(transaction, reviewerId);
+        await lockApplicationAndReviewer(
+          transaction,
+          applicationId,
+          reviewerId,
+        );
         if (
           await transaction.hasConflictDeclaration(applicationId, reviewerId)
         ) {
