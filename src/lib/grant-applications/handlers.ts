@@ -9,6 +9,9 @@ import {
   readBoundedJsonBody,
 } from "@/lib/auth/request-security";
 import {
+  ArchivedApplicationTransitionError,
+  CompletedReviewThresholdError,
+  InvalidApplicationStatusTransitionError,
   ApplicationNotFoundError,
   FundingRoundNotFoundError,
   type ApplicationListResult,
@@ -19,6 +22,7 @@ import {
   isApplicationId,
   parseApplicationListQuery,
   parseApplicationPatch,
+  parseApplicationStatusTransition,
   parseCreateApplicationInput,
 } from "./validation";
 
@@ -51,6 +55,11 @@ export type ApplicationHandlerService = {
   restoreApplication: (
     actorId: string,
     id: string,
+  ) => Promise<GrantApplicationRecord>;
+  transitionApplicationStatus: (
+    actorId: string,
+    id: string,
+    transition: ReturnType<typeof parseApplicationStatusTransition>,
   ) => Promise<GrantApplicationRecord>;
 };
 
@@ -138,6 +147,13 @@ export function createApplicationHandlers(
         return badRequest("Select an available funding round.", {
           fundingRoundId: "This funding round is no longer available.",
         });
+      }
+      if (
+        error instanceof InvalidApplicationStatusTransitionError ||
+        error instanceof ArchivedApplicationTransitionError ||
+        error instanceof CompletedReviewThresholdError
+      ) {
+        return jsonResponse({ error: error.message }, 409);
       }
       return jsonResponse(
         { error: "The application request could not be completed." },
@@ -255,6 +271,38 @@ export function createApplicationHandlers(
       context: ApplicationRouteContext,
     ): Promise<Response> {
       return transition(request, context, "restore");
+    },
+
+    transitionStatus(
+      request: Request,
+      context: ApplicationRouteContext,
+    ): Promise<Response> {
+      return handle(async (user) => {
+        if (!isSameOriginRequest(request)) {
+          return jsonResponse({ error: "Invalid request origin." }, 403);
+        }
+        const { applicationId } = await context.params;
+        const id = parseId(applicationId);
+        const body = await readJsonBody(request);
+        if (!body.ok) {
+          return body.response;
+        }
+        try {
+          const input = parseApplicationStatusTransition(body.value);
+          const application =
+            await dependencies.service.transitionApplicationStatus(
+              user.id,
+              id,
+              input,
+            );
+          return jsonResponse({ application });
+        } catch (error) {
+          if (error instanceof InputValidationError) {
+            return badRequest("Review the highlighted fields.", error.fieldErrors);
+          }
+          throw error;
+        }
+      });
     },
   };
 

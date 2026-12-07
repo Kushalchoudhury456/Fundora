@@ -36,7 +36,9 @@ Hard deletes are restricted by referencing relations.
 NUMERIC(12,2)`, `submissionDate DATE`, `fundingRoundId UUID`, `ownerId UUID`, `status
 ApplicationStatus` default `SUBMITTED`, nullable `archivedAt TIMESTAMPTZ`, `createdAt` and
 `updatedAt TIMESTAMPTZ`, nullable `decisionOutcome`, `decidedAt`, `decidedById`, and
-`decisionRationale`.
+`decisionRationale`. The allowed lifecycle is `SUBMITTED → ASSIGNED → UNDER_REVIEW → DECIDED`.
+The shared server-side lifecycle service owns transitions and decision metadata; archiving remains
+an independent timestamp and does not change workflow status.
 
 Relations: many-to-one round and owning PO; optional deciding PO; one-to-many assignment episodes,
 reviews, conflict declarations, and timeline events. Archive is a timestamp, not deletion.
@@ -137,13 +139,20 @@ and dismissal key; ordinary indexes; assignment history and due-date revision fi
 - Decision-field consistency check (a Decided application must have an outcome, timestamp, and
   deciding PO; undecided applications must not).
 - Nonblank conflict reason and assignment lifecycle protections.
+- The allowed status-transition graph is enforced by the shared server-side lifecycle service,
+  not by an additional schema trigger. Its status API and the future assignment operation must
+  use the transaction-bound helper.
 
 **Implemented application transactions and server validation:** review completion and its
 assignment episode update are atomic; COI declaration, incomplete-assignment removal, timeline
 events, and the Program Officer notification are atomic. Reviewer identity comes from the
 authenticated session, and reviewer access requires an eligible assignment with no COI. Program
-Officer review and notification reads are owner-scoped. Assignment capacity, due-date changes,
-decisions, and other future workflows remain unimplemented.
+Officer review and notification reads are owner-scoped. Lifecycle transitions lock the
+application row, check the current status and owner, count completed reviews before a decision,
+update decision fields, and append `STATUS_CHANGED` in one interactive transaction. The
+transaction also conditionally updates the expected current status as a concurrency backstop.
+R4 required no schema change or migration. Assignment capacity, due-date changes, and other
+future workflows remain unimplemented.
 
 ## Validation and remaining work
 
@@ -156,5 +165,6 @@ npx prisma validate --config prisma7.config.ts
 
 Both commands succeeded. The COI notification migration was deployed and `prisma migrate status`
 reported the database up to date. Unit tests cover review validation, authorization, draft and
-completion behavior, COI edge cases, transactional rollback, and owner scoping. The optional
-Neon integration suite is documented separately and is run only when explicitly enabled.
+completion behavior, COI edge cases, lifecycle transitions, transactional rollback, and owner
+scoping. The opt-in Neon integration suite verifies transaction rollback and application-row
+locking for the lifecycle transition.

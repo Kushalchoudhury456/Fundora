@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ApplicationStatus, UserRole } from "@/generated/prisma/enums";
 import { GrantApplicationStateControl } from "@/app/_components/grant-application-state-control";
+import { GrantApplicationStatusControl } from "@/app/_components/grant-application-status-control";
 import {
   formatApplicationAmount,
   formatApplicationDate,
@@ -128,6 +129,12 @@ async function ApplicationDetailPageContent({
           />
         </div>
       </div>
+
+      <GrantApplicationStatusControl
+        applicationId={application.id}
+        archived={archived}
+        currentStatus={application.status}
+      />
 
       {saved ? (
         <p

@@ -1,9 +1,11 @@
 import "server-only";
 
 import { Prisma } from "@/generated/prisma/client";
+import { ReviewStatus } from "@/generated/prisma/enums";
 import type {
   ApplicationCreateData,
   ApplicationRepository,
+  ApplicationStatusUpdate,
   ApplicationTimelineEvent,
   ApplicationTransaction,
   FundingRoundOption,
@@ -121,6 +123,11 @@ export function createApplicationTransaction(
   }
 
   return {
+    async lockApplication(id: string): Promise<void> {
+      await transaction.$queryRaw(
+        Prisma.sql`SELECT "id" FROM "grant_applications" WHERE "id" = ${id}::uuid FOR UPDATE`,
+      );
+    },
     async findFundingRound(id: string): Promise<FundingRoundOption | null> {
       return transaction.fundingRound.findUnique({
         where: { id },
@@ -128,6 +135,35 @@ export function createApplicationTransaction(
       });
     },
     findOwnedApplication,
+    async countCompletedReviews(applicationId: string): Promise<number> {
+      return transaction.review.count({
+        where: { applicationId, status: ReviewStatus.COMPLETED },
+      });
+    },
+    async updateOwnedApplicationStatus(
+      id: string,
+      ownerId: string,
+      expectedStatus: GrantApplicationRecord["status"],
+      data: ApplicationStatusUpdate,
+    ): Promise<GrantApplicationRecord | null> {
+      const result = await transaction.grantApplication.updateMany({
+        where: {
+          id,
+          ownerId,
+          status: expectedStatus,
+          archivedAt: null,
+        },
+        data: {
+          status: data.status,
+          decisionOutcome: data.decisionOutcome,
+          decidedAt: data.decidedAt ? new Date(data.decidedAt) : null,
+          decidedById: data.decidedById,
+          decisionRationale: data.decisionRationale,
+          updatedAt: new Date(),
+        },
+      });
+      return result.count === 1 ? findOwnedApplication(id, ownerId) : null;
+    },
     async createApplication(
       data: ApplicationCreateData,
     ): Promise<GrantApplicationRecord> {
@@ -246,8 +282,9 @@ export const applicationRepository: ApplicationRepository = {
   transaction<T>(
     work: (transaction: ApplicationTransaction) => Promise<T>,
   ): Promise<T> {
-    return prisma.$transaction((transaction) =>
-      work(createApplicationTransaction(transaction)),
+    return prisma.$transaction(
+      (transaction) => work(createApplicationTransaction(transaction)),
+      { maxWait: 10_000, timeout: 15_000 },
     );
   },
 };

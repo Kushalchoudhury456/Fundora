@@ -451,6 +451,10 @@ test("completion updates the review and assignment atomically and prevents edits
   assert.equal(review.status, ReviewStatus.COMPLETED);
   assert.ok(review.completedAt);
   assert.ok(memory.state.assignments[0].completedAt);
+  assert.equal(
+    memory.state.assignments[0].application.status,
+    ApplicationStatus.ASSIGNED,
+  );
   const activeMemory = createMemoryRepository({
     reviews: [review],
   });

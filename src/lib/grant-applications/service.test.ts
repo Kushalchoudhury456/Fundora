@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   ApplicationStatus,
+  DecisionOutcome,
+  ReviewStatus,
   TimelineEventType,
   UserRole,
 } from "@/generated/prisma/enums";
@@ -15,8 +17,11 @@ import {
   type ApplicationTimelineEvent,
   type ApplicationTransaction,
   type ApplicationCreateData,
+  type ApplicationLifecycleTransition,
+  type ApplicationStatusUpdate,
   type FundingRoundOption,
   type GrantApplicationRecord,
+  transitionApplicationStatusInTransaction,
 } from "./service";
 import type {
   ApplicationListQuery,
@@ -69,9 +74,17 @@ function createMemoryRepository(
     initial.map((stored) => [stored.record.id, stored]),
   );
   const timelineEvents: ApplicationTimelineEvent[] = [];
+  const statusUpdates: Array<{
+    id: string;
+    ownerId: string;
+    expectedStatus: ApplicationStatus;
+    data: ApplicationStatusUpdate;
+  }> = [];
   const fundingRounds = new Map([[fundingRound.id, fundingRound]]);
   let nextId = 30;
   let failTimelineWrite = false;
+  let completedReviewCount = 0;
+  let transactionTail: Promise<void> = Promise.resolve();
 
   function cloneStored(
     stored: ReturnType<typeof application>,
@@ -149,12 +162,21 @@ function createMemoryRepository(
     async transaction<T>(
       work: (transaction: ApplicationTransaction) => Promise<T>,
     ): Promise<T> {
+      let release!: () => void;
+      const previousTransaction = transactionTail;
+      transactionTail = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await previousTransaction;
+
+      try {
       const workingRecords = new Map(
         [...records.entries()].map(([id, stored]) => [id, cloneStored(stored)]),
       );
       const workingEvents = [...timelineEvents];
 
       const transaction: ApplicationTransaction = {
+        async lockApplication() {},
         async findFundingRound(id) {
           return fundingRounds.get(id) ?? null;
         },
@@ -163,6 +185,35 @@ function createMemoryRepository(
           return stored?.ownerId === ownerId
             ? cloneStored(stored).record
             : null;
+        },
+        async countCompletedReviews() {
+          return completedReviewCount;
+        },
+        async updateOwnedApplicationStatus(
+          id,
+          ownerId,
+          expectedStatus,
+          data: ApplicationStatusUpdate,
+        ) {
+          const stored = workingRecords.get(id);
+          if (
+            !stored ||
+            stored.ownerId !== ownerId ||
+            stored.record.status !== expectedStatus ||
+            stored.record.archivedAt !== null
+          ) {
+            return null;
+          }
+          statusUpdates.push({ id, ownerId, expectedStatus, data });
+          stored.record = {
+            ...stored.record,
+            status: data.status,
+            decisionOutcome: data.decisionOutcome,
+            decidedAt: data.decidedAt,
+            decisionRationale: data.decisionRationale,
+            updatedAt: "2026-12-07T11:00:00.000Z",
+          };
+          return cloneStored(stored).record;
         },
         async createApplication(data: ApplicationCreateData) {
           const id = `00000000-0000-4000-8000-${String(nextId++).padStart(12, "0")}`;
@@ -238,6 +289,9 @@ function createMemoryRepository(
       }
       timelineEvents.splice(0, timelineEvents.length, ...workingEvents);
       return result;
+      } finally {
+        release();
+      }
     },
   };
 
@@ -245,8 +299,12 @@ function createMemoryRepository(
     repository,
     records,
     timelineEvents,
+    statusUpdates,
     failTimelineWrite(value: boolean) {
       failTimelineWrite = value;
+    },
+    setCompletedReviewCount(value: number) {
+      completedReviewCount = value;
     },
   };
 }
@@ -442,6 +500,216 @@ test("archives idempotently and restores without changing workflow status", asyn
   assert.equal(memory.timelineEvents[1].eventType, TimelineEventType.APPLICATION_RESTORED);
 });
 
+test("moves an assigned application into review and records the actor and status change", async () => {
+  const initial = application({ status: ApplicationStatus.ASSIGNED });
+  const memory = createMemoryRepository([initial]);
+  const service = createApplicationService(memory.repository);
+
+  const updated = await service.transitionApplicationStatus(
+    actorId,
+    initial.record.id,
+    { status: ApplicationStatus.UNDER_REVIEW },
+  );
+
+  assert.equal(updated.status, ApplicationStatus.UNDER_REVIEW);
+  assert.deepEqual(memory.timelineEvents[0], {
+    applicationId: initial.record.id,
+    actorId,
+    eventType: TimelineEventType.STATUS_CHANGED,
+    payload: {
+      from: ApplicationStatus.ASSIGNED,
+      to: ApplicationStatus.UNDER_REVIEW,
+    },
+  });
+  assert.equal(memory.statusUpdates[0].ownerId, actorId);
+  assert.equal(memory.statusUpdates[0].expectedStatus, ApplicationStatus.ASSIGNED);
+});
+
+test("provides the transaction-bound submitted-to-assigned transition for assignment creation", async () => {
+  const initial = application({ status: ApplicationStatus.SUBMITTED });
+  const memory = createMemoryRepository([initial]);
+
+  const updated = await memory.repository.transaction((transaction) =>
+    transitionApplicationStatusInTransaction(
+      transaction,
+      actorId,
+      initial.record.id,
+      { status: ApplicationStatus.ASSIGNED },
+    ),
+  );
+
+  assert.equal(updated.status, ApplicationStatus.ASSIGNED);
+  assert.deepEqual(memory.timelineEvents[0].payload, {
+    from: ApplicationStatus.SUBMITTED,
+    to: ApplicationStatus.ASSIGNED,
+  });
+});
+
+test("decides an application with either outcome after three completed reviews", async () => {
+  for (const decisionOutcome of [
+    "FUNDED",
+    "REJECTED",
+  ] as const) {
+    const initial = application({ status: ApplicationStatus.UNDER_REVIEW });
+    const memory = createMemoryRepository([initial]);
+    memory.setCompletedReviewCount(3);
+    const service = createApplicationService(memory.repository);
+
+    const updated = await service.transitionApplicationStatus(
+      actorId,
+      initial.record.id,
+      {
+        status: ApplicationStatus.DECIDED,
+        decisionOutcome,
+        decisionRationale: "Decision rationale.",
+      },
+    );
+
+    assert.equal(updated.status, ApplicationStatus.DECIDED);
+    assert.equal(updated.decisionOutcome, decisionOutcome);
+    assert.ok(updated.decidedAt);
+    assert.ok(Number.isFinite(Date.parse(updated.decidedAt)));
+    assert.equal(updated.decisionRationale, "Decision rationale.");
+    assert.equal(memory.statusUpdates[0].data.decidedById, actorId);
+    assert.deepEqual(memory.timelineEvents[0].payload, {
+      from: ApplicationStatus.UNDER_REVIEW,
+      to: ApplicationStatus.DECIDED,
+      decisionOutcome,
+    });
+  }
+});
+
+test("requires three completed reviews before deciding", async () => {
+  for (const completedReviewCount of [0, 1, 2]) {
+    const initial = application({ status: ApplicationStatus.UNDER_REVIEW });
+    const memory = createMemoryRepository([initial]);
+    memory.setCompletedReviewCount(completedReviewCount);
+    const service = createApplicationService(memory.repository);
+
+    await assert.rejects(
+      service.transitionApplicationStatus(actorId, initial.record.id, {
+        status: ApplicationStatus.DECIDED,
+        decisionOutcome: "FUNDED",
+        decisionRationale: null,
+      }),
+      /At least three completed reviews/,
+    );
+    assert.equal(
+      memory.records.get(initial.record.id)?.record.status,
+      ApplicationStatus.UNDER_REVIEW,
+    );
+    assert.equal(memory.timelineEvents.length, 0);
+  }
+});
+
+test("rejects backward, skipped, repeated and terminal transitions", async () => {
+  const invalidTransitions = [
+    [ApplicationStatus.SUBMITTED, ApplicationStatus.UNDER_REVIEW],
+    [ApplicationStatus.ASSIGNED, ApplicationStatus.DECIDED],
+    [ApplicationStatus.UNDER_REVIEW, ApplicationStatus.ASSIGNED],
+    [ApplicationStatus.ASSIGNED, ApplicationStatus.ASSIGNED],
+    [ApplicationStatus.DECIDED, ApplicationStatus.DECIDED],
+    [ApplicationStatus.DECIDED, ApplicationStatus.UNDER_REVIEW],
+  ] as const;
+
+  for (const [currentStatus, targetStatus] of invalidTransitions) {
+    const initial = application({ status: currentStatus });
+    const memory = createMemoryRepository([initial]);
+    memory.setCompletedReviewCount(3);
+    const transition: ApplicationLifecycleTransition =
+      targetStatus === ApplicationStatus.DECIDED
+        ? {
+            status: ApplicationStatus.DECIDED,
+            decisionOutcome: "FUNDED",
+            decisionRationale: null,
+          }
+        : { status: targetStatus };
+
+    await assert.rejects(
+      memory.repository.transaction((transaction) =>
+        transitionApplicationStatusInTransaction(
+          transaction,
+          actorId,
+          initial.record.id,
+          transition,
+        ),
+      ),
+      /cannot move/,
+    );
+    assert.equal(memory.timelineEvents.length, 0);
+  }
+});
+
+test("rejects transitions for another owner's or archived applications", async () => {
+  const foreign = application({
+    ownerId: otherActorId,
+    status: ApplicationStatus.ASSIGNED,
+  });
+  const archived = application({
+    id: "00000000-0000-4000-8000-000000000021",
+    status: ApplicationStatus.ASSIGNED,
+    archivedAt: "2026-12-07T10:00:00.000Z",
+  });
+  const memory = createMemoryRepository([foreign, archived]);
+  const service = createApplicationService(memory.repository);
+
+  await assert.rejects(
+    service.transitionApplicationStatus(actorId, foreign.record.id, {
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+    ApplicationNotFoundError,
+  );
+  await assert.rejects(
+    service.transitionApplicationStatus(actorId, archived.record.id, {
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+    /archived applications cannot change/i,
+  );
+  assert.equal(memory.timelineEvents.length, 0);
+});
+
+test("rolls a status update back if its timeline event cannot be written", async () => {
+  const initial = application({ status: ApplicationStatus.ASSIGNED });
+  const memory = createMemoryRepository([initial]);
+  const service = createApplicationService(memory.repository);
+  memory.failTimelineWrite(true);
+
+  await assert.rejects(
+    service.transitionApplicationStatus(actorId, initial.record.id, {
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+    /Timeline storage unavailable/,
+  );
+  assert.equal(
+    memory.records.get(initial.record.id)?.record.status,
+    ApplicationStatus.ASSIGNED,
+  );
+  assert.equal(memory.timelineEvents.length, 0);
+});
+
+test("serializes concurrent requests so a repeated transition cannot commit", async () => {
+  const initial = application({ status: ApplicationStatus.ASSIGNED });
+  const memory = createMemoryRepository([initial]);
+  const service = createApplicationService(memory.repository);
+
+  const results = await Promise.allSettled([
+    service.transitionApplicationStatus(actorId, initial.record.id, {
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+    service.transitionApplicationStatus(actorId, initial.record.id, {
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+  ]);
+
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  assert.equal(
+    memory.records.get(initial.record.id)?.record.status,
+    ApplicationStatus.UNDER_REVIEW,
+  );
+  assert.equal(memory.timelineEvents.length, 1);
+});
+
 test("active and archived lists remain separate and pagination is applied to results", async () => {
   const records = [
     application({
@@ -628,6 +896,284 @@ test(
     assert.equal(unchanged?.organizationName, initial.organizationName);
     assert.equal(
       await prisma.timelineEvent.count({ where: { applicationId } }),
+      eventCountBefore,
+    );
+  },
+);
+
+test(
+  "Neon lifecycle transition locks, updates, and audits atomically with rollback",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    const [{ prisma }, { createApplicationTransaction }] = await Promise.all([
+      import("@/lib/prisma"),
+      import("./prisma-repository"),
+    ]);
+    const candidate = await prisma.grantApplication.findFirst({
+      where: {
+        status: ApplicationStatus.ASSIGNED,
+        archivedAt: null,
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: {
+        id: true,
+        ownerId: true,
+        status: true,
+        decisionOutcome: true,
+        decidedAt: true,
+        decidedById: true,
+        decisionRationale: true,
+      },
+    });
+    assert.ok(candidate, "The database needs an active assigned application.");
+    const eventCountBefore = await prisma.timelineEvent.count({
+      where: { applicationId: candidate.id },
+    });
+
+    class RollbackProbe extends Error {}
+
+    await assert.rejects(
+      prisma.$transaction(
+        async (databaseTransaction) => {
+          const transaction = createApplicationTransaction(databaseTransaction);
+          const updated = await transitionApplicationStatusInTransaction(
+            transaction,
+            candidate.ownerId,
+            candidate.id,
+            { status: ApplicationStatus.UNDER_REVIEW },
+          );
+          assert.equal(updated.status, ApplicationStatus.UNDER_REVIEW);
+          const databaseRow =
+            await databaseTransaction.grantApplication.findUnique({
+              where: { id: candidate.id },
+              select: { status: true, decidedAt: true, decidedById: true },
+            });
+          assert.deepEqual(databaseRow, {
+            status: ApplicationStatus.UNDER_REVIEW,
+            decidedAt: null,
+            decidedById: null,
+          });
+          const event = await databaseTransaction.timelineEvent.findFirst({
+            where: {
+              applicationId: candidate.id,
+              actorId: candidate.ownerId,
+              eventType: TimelineEventType.STATUS_CHANGED,
+            },
+            orderBy: { createdAt: "desc" },
+          });
+          assert.deepEqual(event?.payload, {
+            from: ApplicationStatus.ASSIGNED,
+            to: ApplicationStatus.UNDER_REVIEW,
+          });
+          throw new RollbackProbe();
+        },
+        { maxWait: 10_000, timeout: 15_000 },
+      ),
+      RollbackProbe,
+    );
+
+    let signalLockAcquired!: () => void;
+    const lockAcquired = new Promise<void>((resolve) => {
+      signalLockAcquired = resolve;
+    });
+    let releaseLock!: () => void;
+    const lockGate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    const holder = prisma
+      .$transaction(
+        async (databaseTransaction) => {
+          await createApplicationTransaction(
+            databaseTransaction,
+          ).lockApplication(candidate.id);
+          signalLockAcquired();
+          await lockGate;
+          throw new RollbackProbe();
+        },
+        { maxWait: 10_000, timeout: 15_000 },
+      )
+      .catch((error: unknown) => {
+        if (!(error instanceof RollbackProbe)) {
+          throw error;
+        }
+      });
+    await lockAcquired;
+
+    let transitionFinished = false;
+    const waitingTransition = prisma
+      .$transaction(
+        async (databaseTransaction) => {
+          await transitionApplicationStatusInTransaction(
+            createApplicationTransaction(databaseTransaction),
+            candidate.ownerId,
+            candidate.id,
+            { status: ApplicationStatus.UNDER_REVIEW },
+          );
+          transitionFinished = true;
+          throw new RollbackProbe();
+        },
+        { maxWait: 10_000, timeout: 15_000 },
+      )
+      .catch((error: unknown) => {
+        if (!(error instanceof RollbackProbe)) {
+          throw error;
+        }
+      });
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(transitionFinished, false);
+    releaseLock();
+    await Promise.all([holder, waitingTransition]);
+    assert.equal(transitionFinished, true);
+
+    const unchanged = await prisma.grantApplication.findUnique({
+      where: { id: candidate.id },
+      select: {
+        status: true,
+        decisionOutcome: true,
+        decidedAt: true,
+        decidedById: true,
+        decisionRationale: true,
+      },
+    });
+    assert.deepEqual(unchanged, {
+      status: candidate.status,
+      decisionOutcome: candidate.decisionOutcome,
+      decidedAt: candidate.decidedAt,
+      decidedById: candidate.decidedById,
+      decisionRationale: candidate.decisionRationale,
+    });
+    assert.equal(
+      await prisma.timelineEvent.count({
+        where: { applicationId: candidate.id },
+      }),
+      eventCountBefore,
+    );
+  },
+);
+
+test(
+  "Neon decision transition checks completed reviews and rolls metadata back atomically",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    const [{ prisma }, { createApplicationTransaction }] = await Promise.all([
+      import("@/lib/prisma"),
+      import("./prisma-repository"),
+    ]);
+    const candidates = await prisma.grantApplication.findMany({
+      where: {
+        status: ApplicationStatus.UNDER_REVIEW,
+        archivedAt: null,
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, ownerId: true },
+    });
+    let candidate: (typeof candidates)[number] | undefined;
+    for (const applicationCandidate of candidates) {
+      const completedReviewCount = await prisma.review.count({
+        where: {
+          applicationId: applicationCandidate.id,
+          status: ReviewStatus.COMPLETED,
+        },
+      });
+      if (completedReviewCount >= 3) {
+        candidate = applicationCandidate;
+        break;
+      }
+    }
+    assert.ok(
+      candidate,
+      "The database needs an active under-review application with three completed reviews.",
+    );
+    const before = await prisma.grantApplication.findUnique({
+      where: { id: candidate.id },
+      select: {
+        status: true,
+        decisionOutcome: true,
+        decidedAt: true,
+        decidedById: true,
+        decisionRationale: true,
+      },
+    });
+    const eventCountBefore = await prisma.timelineEvent.count({
+      where: { applicationId: candidate.id },
+    });
+
+    class RollbackProbe extends Error {}
+
+    await assert.rejects(
+      prisma.$transaction(
+        async (databaseTransaction) => {
+          const updated = await transitionApplicationStatusInTransaction(
+            createApplicationTransaction(databaseTransaction),
+            candidate.ownerId,
+            candidate.id,
+            {
+              status: ApplicationStatus.DECIDED,
+              decisionOutcome: DecisionOutcome.REJECTED,
+              decisionRationale: "Neon decision rollback probe.",
+            },
+          );
+          assert.equal(updated.status, ApplicationStatus.DECIDED);
+          assert.equal(updated.decisionOutcome, DecisionOutcome.REJECTED);
+          const databaseRow =
+            await databaseTransaction.grantApplication.findUnique({
+              where: { id: candidate.id },
+              select: {
+                status: true,
+                decisionOutcome: true,
+                decidedAt: true,
+                decidedById: true,
+                decisionRationale: true,
+              },
+            });
+          assert.equal(databaseRow?.status, ApplicationStatus.DECIDED);
+          assert.equal(databaseRow?.decisionOutcome, DecisionOutcome.REJECTED);
+          assert.ok(databaseRow?.decidedAt);
+          assert.equal(databaseRow?.decidedById, candidate.ownerId);
+          assert.equal(
+            databaseRow?.decisionRationale,
+            "Neon decision rollback probe.",
+          );
+          const event = await databaseTransaction.timelineEvent.findFirst({
+            where: {
+              applicationId: candidate.id,
+              actorId: candidate.ownerId,
+              eventType: TimelineEventType.STATUS_CHANGED,
+            },
+            orderBy: { createdAt: "desc" },
+          });
+          assert.deepEqual(event?.payload, {
+            from: ApplicationStatus.UNDER_REVIEW,
+            to: ApplicationStatus.DECIDED,
+            decisionOutcome: DecisionOutcome.REJECTED,
+          });
+          throw new RollbackProbe();
+        },
+        { maxWait: 10_000, timeout: 15_000 },
+      ),
+      RollbackProbe,
+    );
+
+    assert.deepEqual(
+      await prisma.grantApplication.findUnique({
+        where: { id: candidate.id },
+        select: {
+          status: true,
+          decisionOutcome: true,
+          decidedAt: true,
+          decidedById: true,
+          decisionRationale: true,
+        },
+      }),
+      before,
+    );
+    assert.equal(
+      await prisma.timelineEvent.count({
+        where: { applicationId: candidate.id },
+      }),
       eventCountBefore,
     );
   },

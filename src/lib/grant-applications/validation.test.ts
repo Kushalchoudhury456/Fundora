@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ApplicationStatus } from "@/generated/prisma/enums";
+import {
+  ApplicationStatus,
+  DecisionOutcome,
+} from "@/generated/prisma/enums";
 import {
   InputValidationError,
   parseApplicationListQuery,
   parseApplicationPatch,
+  parseApplicationStatusTransition,
   parseCreateApplicationInput,
 } from "./validation";
 
@@ -91,6 +95,73 @@ test("accepts partial updates but rejects empty patches", () => {
     () => parseApplicationPatch({ status: ApplicationStatus.DECIDED }),
     InputValidationError,
   );
+});
+
+test("validates only the supported lifecycle transition payloads", () => {
+  assert.deepEqual(
+    parseApplicationStatusTransition({
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+    { status: ApplicationStatus.UNDER_REVIEW },
+  );
+  assert.deepEqual(
+    parseApplicationStatusTransition({
+      status: ApplicationStatus.DECIDED,
+      decisionOutcome: DecisionOutcome.FUNDED,
+      decisionRationale: "  Funding approved.  ",
+    }),
+    {
+      status: ApplicationStatus.DECIDED,
+      decisionOutcome: DecisionOutcome.FUNDED,
+      decisionRationale: "Funding approved.",
+    },
+  );
+  assert.deepEqual(
+    parseApplicationStatusTransition({
+      status: ApplicationStatus.DECIDED,
+      decisionOutcome: DecisionOutcome.REJECTED,
+    }),
+    {
+      status: ApplicationStatus.DECIDED,
+      decisionOutcome: DecisionOutcome.REJECTED,
+      decisionRationale: null,
+    },
+  );
+
+  for (const invalid of [
+    { status: ApplicationStatus.ASSIGNED },
+    { status: ApplicationStatus.DECIDED },
+    { status: ApplicationStatus.DECIDED, decisionOutcome: "APPROVED" },
+    {
+      status: ApplicationStatus.DECIDED,
+      decisionOutcome: DecisionOutcome.FUNDED,
+      decidedById: "client-user",
+    },
+    {
+      status: ApplicationStatus.DECIDED,
+      decisionOutcome: DecisionOutcome.FUNDED,
+      decidedAt: "2026-12-07T12:00:00.000Z",
+    },
+    {
+      status: ApplicationStatus.DECIDED,
+      decisionOutcome: DecisionOutcome.FUNDED,
+      extra: true,
+    },
+    {
+      status: ApplicationStatus.DECIDED,
+      decisionOutcome: DecisionOutcome.FUNDED,
+      decisionRationale: "x".repeat(2001),
+    },
+    {
+      status: ApplicationStatus.UNDER_REVIEW,
+      decisionOutcome: DecisionOutcome.FUNDED,
+    },
+  ]) {
+    assert.throws(
+      () => parseApplicationStatusTransition(invalid),
+      InputValidationError,
+    );
+  }
 });
 
 test("defaults list filters and parses bounded pagination and valid filters", () => {

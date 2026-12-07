@@ -205,3 +205,23 @@ Final validation passed: `npm test` reported 79 passed, 0 failed, and 4 opt-in i
 skipped; the three enabled Neon integration tests passed. Targeted ESLint, `npx tsc --noEmit`,
 Prisma validation, and `npm run build` also passed. Integration writes were rolled back, the
 completed-review trigger test made no data change, and `prisma/seed.ts` was not modified.
+
+## Implement Requirement 4: strict application status lifecycle
+
+I asked the AI agent to implement the strict `SUBMITTED → ASSIGNED → UNDER_REVIEW → DECIDED`
+lifecycle across the application service, dedicated owner-scoped API, Program Officer detail page,
+tests, and documentation. I required the service to lock the application row, enforce the
+three-completed-review decision threshold, persist decision fields from the authenticated actor
+and server timestamp, and append `STATUS_CHANGED` in the same transaction. Generic application
+PATCH must continue rejecting status and decision metadata; archiving must remain independent.
+
+I also required a reusable transaction-bound `SUBMITTED → ASSIGNED` operation for R5, with
+application-before-reviewer lock ordering, and no standalone assignment status endpoint or
+unnecessary migration.
+
+The implementation added the centralized lifecycle helper, a strict transition validator and
+route, the Program Officer status-control component, focused unit tests, and an opt-in Neon
+rollback/locking test. No Prisma migration or seed edit was needed. `npm test` with
+`FUNDORA_DATABASE_INTEGRATION=1` passed all 96 tests with no skips; Prisma validation,
+`npx tsc --noEmit`, targeted ESLint, and `npm run build` passed. The Neon probes rolled back their
+status and timeline writes.

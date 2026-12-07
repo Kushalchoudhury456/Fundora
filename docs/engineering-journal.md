@@ -232,3 +232,26 @@ completion, COI rollback/history preservation, and the completed-review trigger.
 `npx tsc --noEmit`, Prisma validation, and `npm run build` all passed. The integration probes
 rolled back their writes; the trigger test attempted only a rejected update. No seed data was
 changed.
+
+## Requirement 4: strict application status lifecycle
+
+I implemented the lifecycle as `SUBMITTED → ASSIGNED → UNDER_REVIEW → DECIDED` without changing
+the Prisma schema or adding a migration. The dedicated owner-scoped status API permits only
+`ASSIGNED → UNDER_REVIEW` and `UNDER_REVIEW → DECIDED`; the generic application PATCH continues
+to reject status and decision metadata. One transaction-bound service helper locks the application
+row, verifies ownership/current state/archive state, enforces three completed reviews before
+decision, updates decision metadata using the authenticated actor and server timestamp, and
+appends `STATUS_CHANGED` atomically. Conditional status updates provide an additional stale-state
+guard.
+
+I added a Program Officer status-control component with only the next manual action, outcome and
+optional rationale for final decisions, and archived/terminal-state handling. The reusable
+`transitionApplicationStatusInTransaction` contract allows R5 to create an assignment and move a
+`SUBMITTED` application to `ASSIGNED` in the same Prisma transaction. R5 must lock the application
+before the reviewer; no standalone assignment status endpoint was added.
+
+Validation passed: `npm test` with `FUNDORA_DATABASE_INTEGRATION=1` reported 96 passed and 0
+skipped, including the Neon lifecycle rollback/row-lock test and existing R3 integration tests.
+`npx prisma validate --config prisma7.config.ts`, `npx tsc --noEmit`, targeted ESLint on changed
+files, and `npm run build` also passed. The Neon probes rolled back all lifecycle writes. I did not
+change seed data, create a migration, or commit.

@@ -1,11 +1,13 @@
 import {
   ApplicationStatus,
+  DecisionOutcome,
   TimelineEventType,
 } from "@/generated/prisma/enums";
 import type {
   ApplicationInput,
   ApplicationListQuery,
   ApplicationPatch,
+  ApplicationStatusTransitionInput,
 } from "./validation";
 
 export type JsonValue =
@@ -70,12 +72,41 @@ export type ApplicationTimelineEvent = {
   payload: { [key: string]: JsonValue };
 };
 
-export interface ApplicationTransaction {
-  findFundingRound(id: string): Promise<FundingRoundOption | null>;
+export type ApplicationLifecycleTransition =
+  | { status: typeof ApplicationStatus.ASSIGNED }
+  | { status: typeof ApplicationStatus.UNDER_REVIEW }
+  | {
+      status: typeof ApplicationStatus.DECIDED;
+      decisionOutcome: DecisionOutcome;
+      decisionRationale: string | null;
+    };
+
+export type ApplicationStatusUpdate = {
+  status: ApplicationStatus;
+  decisionOutcome: DecisionOutcome | null;
+  decidedAt: string | null;
+  decidedById: string | null;
+  decisionRationale: string | null;
+};
+
+export interface ApplicationLifecycleTransaction {
+  lockApplication(id: string): Promise<void>;
   findOwnedApplication(
     id: string,
     ownerId: string,
   ): Promise<GrantApplicationRecord | null>;
+  countCompletedReviews(applicationId: string): Promise<number>;
+  updateOwnedApplicationStatus(
+    id: string,
+    ownerId: string,
+    expectedStatus: ApplicationStatus,
+    data: ApplicationStatusUpdate,
+  ): Promise<GrantApplicationRecord | null>;
+  createTimelineEvent(event: ApplicationTimelineEvent): Promise<void>;
+}
+
+export interface ApplicationTransaction extends ApplicationLifecycleTransaction {
+  findFundingRound(id: string): Promise<FundingRoundOption | null>;
   createApplication(data: ApplicationCreateData): Promise<GrantApplicationRecord>;
   updateOwnedApplication(
     id: string,
@@ -88,7 +119,6 @@ export interface ApplicationTransaction {
     expectedArchived: boolean,
     archivedAt: string | null,
   ): Promise<boolean>;
-  createTimelineEvent(event: ApplicationTimelineEvent): Promise<void>;
 }
 
 export interface ApplicationRepository {
@@ -118,6 +148,110 @@ export class FundingRoundNotFoundError extends Error {
     super("Funding round not found.");
     this.name = "FundingRoundNotFoundError";
   }
+}
+
+export class InvalidApplicationStatusTransitionError extends Error {
+  constructor() {
+    super("The application cannot move to the requested status.");
+    this.name = "InvalidApplicationStatusTransitionError";
+  }
+}
+
+export class ArchivedApplicationTransitionError extends Error {
+  constructor() {
+    super("Archived applications cannot change workflow status.");
+    this.name = "ArchivedApplicationTransitionError";
+  }
+}
+
+export class CompletedReviewThresholdError extends Error {
+  constructor() {
+    super("At least three completed reviews are required to decide an application.");
+    this.name = "CompletedReviewThresholdError";
+  }
+}
+
+function isAllowedApplicationTransition(
+  from: ApplicationStatus,
+  to: ApplicationStatus,
+): boolean {
+  return (
+    (from === ApplicationStatus.SUBMITTED &&
+      to === ApplicationStatus.ASSIGNED) ||
+    (from === ApplicationStatus.ASSIGNED &&
+      to === ApplicationStatus.UNDER_REVIEW) ||
+    (from === ApplicationStatus.UNDER_REVIEW &&
+      to === ApplicationStatus.DECIDED)
+  );
+}
+
+export async function transitionApplicationStatusInTransaction(
+  transaction: ApplicationLifecycleTransaction,
+  actorId: string,
+  applicationId: string,
+  transition: ApplicationLifecycleTransition,
+): Promise<GrantApplicationRecord> {
+  await transaction.lockApplication(applicationId);
+  const current = await transaction.findOwnedApplication(
+    applicationId,
+    actorId,
+  );
+  if (!current) {
+    throw new ApplicationNotFoundError();
+  }
+  if (current.archivedAt) {
+    throw new ArchivedApplicationTransitionError();
+  }
+  if (!isAllowedApplicationTransition(current.status, transition.status)) {
+    throw new InvalidApplicationStatusTransitionError();
+  }
+
+  if (
+    transition.status === ApplicationStatus.DECIDED &&
+    (await transaction.countCompletedReviews(applicationId)) < 3
+  ) {
+    throw new CompletedReviewThresholdError();
+  }
+
+  const decidedAt =
+    transition.status === ApplicationStatus.DECIDED
+      ? new Date().toISOString()
+      : null;
+  const updated = await transaction.updateOwnedApplicationStatus(
+    applicationId,
+    actorId,
+    current.status,
+    {
+      status: transition.status,
+      decisionOutcome:
+        transition.status === ApplicationStatus.DECIDED
+          ? transition.decisionOutcome
+          : null,
+      decidedAt,
+      decidedById: decidedAt ? actorId : null,
+      decisionRationale:
+        transition.status === ApplicationStatus.DECIDED
+          ? transition.decisionRationale
+          : null,
+    },
+  );
+  if (!updated) {
+    throw new InvalidApplicationStatusTransitionError();
+  }
+
+  await transaction.createTimelineEvent({
+    applicationId,
+    actorId,
+    eventType: TimelineEventType.STATUS_CHANGED,
+    payload: {
+      from: current.status,
+      to: transition.status,
+      ...(transition.status === ApplicationStatus.DECIDED && {
+        decisionOutcome: transition.decisionOutcome,
+      }),
+    },
+  });
+  return updated;
 }
 
 function normalizedAmount(amount: string): string {
@@ -272,6 +406,21 @@ export function createApplicationService(repository: ApplicationRepository) {
 
     restoreApplication(actorId: string, id: string) {
       return transitionArchiveState(repository, actorId, id, false);
+    },
+
+    transitionApplicationStatus(
+      actorId: string,
+      id: string,
+      transition: ApplicationStatusTransitionInput,
+    ) {
+      return repository.transaction((transaction) =>
+        transitionApplicationStatusInTransaction(
+          transaction,
+          actorId,
+          id,
+          transition,
+        ),
+      );
     },
   };
 }

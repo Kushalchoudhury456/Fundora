@@ -1,38 +1,48 @@
 # Architecture and implementation status
 
-This describes the current project honestly: Requirements 1–3 are implemented, including
-authentication, Program Officer application management, reviewer workflows, and COI handling.
-Assignment management and Requirements 4–10 remain future work. Accepted policies are recorded
+I have implemented Requirements 1–4, including authentication, Program Officer application
+management, reviewer workflows, COI handling, and the strict application status lifecycle.
+Assignment management and Requirements 5–10 remain future work. Accepted policies are recorded
 in [decisions.md](decisions.md).
 
 ## Current components
 
 - **Next.js App Router:** authenticated dashboard pages and server APIs implement Requirements
-  1–3. Reviewer review and COI operations are role- and record-scoped on the server.
+  1–4. Reviewer review and COI operations are role- and record-scoped; the Program Officer
+  status-transition endpoint is owner-scoped on the server.
 - **Prisma ORM 7.10.1:** `prisma/schema.prisma` uses the existing generated-client output and
-  `prisma7.config.ts`; review writes and COI handling use interactive transactions.
+  `prisma7.config.ts`; review writes, COI handling, and lifecycle transitions use interactive
+  transactions.
 - **Neon PostgreSQL:** the additive notification migration has been deployed and Prisma reports
   the migration history up to date.
-- **Browser:** the shared dashboard provides application management, reviewer assignments and
-  review forms, completed reviews, and a Program Officer notification section.
+- **Browser:** the shared dashboard provides application management, reviewer review forms,
+  completed reviews, a Program Officer notification section, and an owner-facing status control.
 
 ## Target request flow: assigning a reviewer
 
-This is the intended design, not an implemented request path:
+Assignment management remains future work. R5 should follow this transaction-bound contract:
 
 1. A signed-in Program Officer submits an application, reviewer, and due date.
 2. A server handler authenticates the session, checks the PO role, validates the request, and
    derives the actor from the session rather than trusting client-supplied identity.
-3. In a Prisma interactive transaction, the handler locks the reviewer row with PostgreSQL
-   `SELECT ... FOR UPDATE`.
-4. It checks conflicts, duplicate/current assignment, and counts only assignment episodes where
+3. In one Prisma interactive transaction, lock the application row first. If it is `SUBMITTED`,
+   call the transaction-bound `transitionApplicationStatusInTransaction` helper to move it to
+   `ASSIGNED` and append `STATUS_CHANGED`; if it is already `ASSIGNED` or `UNDER_REVIEW`, preserve
+   that status without emitting a duplicate transition.
+4. While still holding the application lock, lock the reviewer row with the shared reviewer-lock
+   contract. This application-then-reviewer order is required for operations that need both locks.
+5. Check conflicts, duplicate/current assignment, and count only assignment episodes where
    `removedAt IS NULL AND completedAt IS NULL`. Archived applications count under DEC-002.
-5. If allowed, it creates an assignment episode and appends the timeline event atomically.
-6. It returns a specific result for the UI to display.
+6. If allowed, create the assignment episode and append its timeline event atomically. Any failure
+   must roll back both the assignment and the status change.
+7. Return a specific result for the UI to display.
 
-All assignment-creation and conflict-declaration paths must use the same reviewer lock. The
-five-assignment check is not implemented in the schema and is not yet tested with the actual Neon
-adapter. The partial unique index is also pending custom SQL.
+The R4 lifecycle helper locks and validates the application row inside the caller's transaction.
+R5 must call it using the same Prisma transaction client as assignment creation, before acquiring
+the reviewer lock. The COI path currently locks only the reviewer row, so it does not form a
+reverse lock order. All assignment-creation and conflict-declaration paths must use the shared
+reviewer-lock contract. The five-assignment check is not implemented in the schema; the partial
+unique index remains a custom-SQL safeguard.
 
 ## Assignment coverage
 
@@ -41,7 +51,7 @@ adapter. The partial unique index is also pending custom SQL.
 | 1. Authentication and server-side RBAC | Database-backed sessions, login/logout, disabled-user checks, and server-side role helpers are implemented. |
 | 2. Application CRUD, archive and restore | Owner-scoped APIs and pages, validation, database pagination, and transactional application timeline events are implemented. |
 | 3. Reviews, scores, completion and COI | Drafts, scoring, completion, COI, transactional timeline/notification writes, owner-scoped PO visibility, and reviewer access revocation are implemented. |
-| 4. Status lifecycle and three-review gate | Status/decision fields exist; transition logic and transactional review-count gate are pending. |
+| 4. Status lifecycle and three-review gate | Owner-scoped status API, centralized transition policy, application-row locking, decision metadata, timeline events, three-review gate, and Program Officer controls are implemented and tested. No migration was needed. |
 | 5. Assignments, capacity and due dates | Assignment episode and due-date fields exist; assignment services, capacity transaction, and Neon test are pending. |
 | 6. Server-side search, filters, sorting and pagination | Some supporting indexes exist; query and UI behavior are not implemented. |
 | 7. Bulk assignment and CSV export | Supporting round, assignment and review models exist; bulk operation and export are not implemented. |
@@ -63,12 +73,15 @@ adapter. The partial unique index is also pending custom SQL.
   An assignment is active only when both fields are null.
 - **Alert dismissal (DEC-006):** dismissal is per PO and applies to one due-date revision.
 - **Decision (DEC-007, DEC-015):** store Funded/Rejected, deciding PO, timestamp, and optional
-  rationale; require three completed reviews before the Decided transition.
+  rationale; require three completed reviews before the Decided transition. The service rejects
+  backward, skipped, repeated, archived, and terminal transitions.
 - **Authorization (DEC-016):** every future protected server operation must enforce role and
   record access. Hiding UI controls alone is insufficient. Completed-review visibility on
   application details is scoped to the owning Program Officer.
 
 The existing PostgreSQL safeguards enforce score bounds, completed-review immutability,
 assignment history, and append-only timeline behavior. Review completion and setting the
-corresponding assignment episode's `completedAt` are atomic. Assignment management, decision
-workflows, and Requirements 4–10 remain unimplemented.
+corresponding assignment episode's `completedAt` are atomic. Status changes and their timeline
+events are also atomic, with the application row locked for lifecycle validation. The status
+graph is enforced by the shared server-side lifecycle service; R5 assignment creation remains
+unimplemented, as do Requirements 6–10.

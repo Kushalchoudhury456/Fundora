@@ -49,7 +49,7 @@ validation results are recorded in the engineering journal. Assignment managemen
 
 ## Decision 2 — DEC-002 — Archiving does not cancel assignments
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted and implemented; unit and Neon rollback/locking tests passed
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** The assignment distinguishes archiving an application from
   destroying its review history, but does not state that archiving cancels assignments. It also
@@ -349,7 +349,7 @@ validation results are recorded in the engineering journal. Assignment managemen
 
 ## Decision 15 — DEC-015 — Transactional decision threshold
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted and implemented; unit and Neon rollback/locking tests passed
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** An application cannot become `DECIDED` until at least three reviews
   are completed.
@@ -358,21 +358,22 @@ validation results are recorded in the engineering journal. Assignment managemen
 - **Approaches considered:** (1) Count in the UI or before the transaction. (2) Count and update
   within a transaction while locking the application row. (3) Add a database trigger for every
   status update.
-- **Chose:** Enforce the threshold in a transaction: lock the application row, count completed
-  reviews, reject with an explanatory error if fewer than three, then record status, decision
-  fields, and timeline event atomically. Review completion also uses the application-row lock so
-  the operations serialize.
+- **Chose:** Enforce the threshold in the lifecycle transaction: lock and owner-scope the
+  application row, validate the next lifecycle edge, count completed reviews, reject if fewer than
+  three, then conditionally update the status and decision metadata and append `STATUS_CHANGED`
+  atomically. Completed reviews are immutable, so a concurrent completion can cause a conservative
+  rejection if its commit is not yet visible to the count; retrying is safe.
 - **Rejected:** Client-only checks or a count performed outside the decision transaction.
 - **Why:** This prevents a status/decision write from succeeding on stale counts and keeps
   decision metadata and audit history consistent.
-- **Trade-offs and risks:** Every path that completes reviews or decides applications must follow
-  the lock protocol. A database trigger could add protection against direct writes but is extra
-  complexity; it is not selected in this decision.
-- **Implementation implications:** Use one transaction-scoped lock and client; query completed
-  review count inside it; insert/update all decision state and event in that transaction.
-- **Verification plan:** Reject at zero, one, and two completed reviews; allow at three; race
-  review completion with decision attempts; verify failure leaves status and timeline unchanged.
-  Not run.
+- **Trade-offs and risks:** The transition graph is enforced by server application paths, not a
+  new database trigger. Direct database writes outside those paths do not receive the same graph
+  validation; the existing decision-field consistency constraint remains a database backstop.
+- **Implementation implications:** Use the shared transaction-bound lifecycle helper for every
+  status change. It locks the application row, conditionally updates the expected status, counts
+  reviews in the same transaction, and inserts the timeline event with the authenticated actor.
+- **Verification:** Unit tests reject zero, one, and two completed reviews and allow both outcomes
+  at three; rollback and actual Neon row-lock tests passed.
 - **Learning:** See [engineering-journal.md](engineering-journal.md#integrity-that-a-schema-does-not-provide-by-itself).
 
 ## Decision 16 — DEC-016 — Server-side RBAC and record-level authorization
@@ -418,6 +419,22 @@ validation results are recorded in the engineering journal. Assignment managemen
 - **Verification:** Handler/service tests verify owner-only visibility and transactional rollback;
   migration `20261207150000_add_coi_notifications` was deployed successfully.
 
+## Decision 18 — DEC-018 — Application-before-reviewer lock ordering
+
+- **Status:** Accepted and implemented as the R5 transaction contract
+- **Requirement / problem:** R5 assignment creation must transition `SUBMITTED` to `ASSIGNED`
+  atomically while checking reviewer eligibility and capacity. Future operations that need both
+  rows must avoid opposite lock order.
+- **Chose:** In the same Prisma interactive transaction, lock and validate the application first,
+  call the transaction-bound lifecycle helper when an actual `SUBMITTED → ASSIGNED` transition is
+  needed, and only then acquire the reviewer row lock. If the application is already `ASSIGNED` or
+  `UNDER_REVIEW`, assignment creation must not emit a same-state transition.
+- **Why:** The helper keeps lifecycle updates, decision rules, and status timeline events
+  centralized; a shared lock order reduces deadlock risk between assignment operations.
+- **Implementation implications:** R5 must call `transitionApplicationStatusInTransaction` with
+  the same transaction client used to create the assignment. It must not expose a standalone
+  `SUBMITTED → ASSIGNED` status endpoint. The current COI path locks the reviewer only.
+
 ## Decision status register
 
 The original five numbered prompts above are retained. The concrete decisions are recorded below;
@@ -439,9 +456,10 @@ Statuses distinguish approval from implementation and verification.
 | DEC-012 | Reviewer access to assigned archived applications | Accepted |
 | DEC-013 | Incomplete drafts and completion requirements | Accepted; implemented and unit-tested |
 | DEC-014 | Database immutability protection | Accepted; existing triggers preserved |
-| DEC-015 | Transactional three-review decision threshold | Accepted |
+| DEC-015 | Transactional three-review decision threshold | Accepted; implemented and unit/Neon tested |
 | DEC-016 | Server-side RBAC and record-level authorization | Accepted |
 | DEC-017 | Narrow in-app notifications for COI | Accepted; implemented and migration applied |
+| DEC-018 | Application-before-reviewer lock ordering | Accepted; R5 transaction contract |
 
-Assignment management and the remaining Requirements 4–10 are still future work. No decision has
-actually been reversed yet; the assignment's genuine-reversal requirement remains outstanding.
+Assignment management and Requirements 5–10 are still future work. No decision has actually been
+reversed yet; the assignment's genuine-reversal requirement remains outstanding.

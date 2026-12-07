@@ -17,9 +17,14 @@ import type {
   ApplicationListResult,
   GrantApplicationRecord,
 } from "./service";
+import {
+  ApplicationNotFoundError,
+  CompletedReviewThresholdError,
+} from "./service";
 import type {
   ApplicationInput,
   ApplicationListQuery,
+  ApplicationStatusTransitionInput,
 } from "./validation";
 
 const user: AuthenticatedUser = {
@@ -91,6 +96,8 @@ function makeHandlers(
     listedBy?: string;
     listedQuery?: ApplicationListQuery;
     updatedBy?: string;
+    transitionedBy?: string;
+    transitionInput?: ApplicationStatusTransitionInput;
   } = {};
   const handlers = createApplicationHandlers({
     async requireProgramOfficer() {
@@ -129,6 +136,18 @@ function makeHandlers(
       async restoreApplication() {
         return application;
       },
+      async transitionApplicationStatus(actorId, _id, transition) {
+        calls.transitionedBy = actorId;
+        calls.transitionInput = transition;
+        return {
+          ...application,
+          status: transition.status,
+          decisionOutcome:
+            transition.status === ApplicationStatus.DECIDED
+              ? transition.decisionOutcome
+              : null,
+        };
+      },
       ...options.serviceOverrides,
     },
   });
@@ -143,7 +162,17 @@ test("requires Program Officer authorization for every API operation", async () 
   const unauthorizedResponse = await unauthenticated.handlers.list(
     request("/api/applications", "GET"),
   );
+  const unauthenticatedTransition =
+    await unauthenticated.handlers.transitionStatus(
+      request(
+        `/api/applications/${application.id}/status`,
+        "POST",
+        JSON.stringify({ status: ApplicationStatus.UNDER_REVIEW }),
+      ),
+      { params: Promise.resolve({ applicationId: application.id }) },
+    );
   assert.equal(unauthorizedResponse.status, 401);
+  assert.equal(unauthenticatedTransition.status, 401);
 
   const reviewer = makeHandlers({
     authError: "forbidden",
@@ -152,7 +181,16 @@ test("requires Program Officer authorization for every API operation", async () 
   const forbiddenResponse = await reviewer.handlers.create(
     request("/api/applications", "POST", validPayload),
   );
+  const forbiddenTransition = await reviewer.handlers.transitionStatus(
+    request(
+      `/api/applications/${application.id}/status`,
+      "POST",
+      JSON.stringify({ status: ApplicationStatus.UNDER_REVIEW }),
+    ),
+    { params: Promise.resolve({ applicationId: application.id }) },
+  );
   assert.equal(forbiddenResponse.status, 403);
+  assert.equal(forbiddenTransition.status, 403);
 });
 
 test("creates with authenticated identity and never accepts a client owner ID", async () => {
@@ -305,6 +343,129 @@ test("requires origin checks and bounded JSON bodies for archive and restore", a
 
   assert.equal(missingJson.status, 400);
   assert.equal(oversized.status, 413);
+});
+
+test("validates status transitions, scopes the actor, and uses private responses", async () => {
+  const { handlers, calls } = makeHandlers();
+  const context = {
+    params: Promise.resolve({ applicationId: application.id }),
+  };
+  const path = `/api/applications/${application.id}/status`;
+  const transitionRequest = (body: string, origin?: string) =>
+    request(path, "POST", body, origin);
+
+  const success = await handlers.transitionStatus(
+    transitionRequest(
+      JSON.stringify({ status: ApplicationStatus.UNDER_REVIEW }),
+    ),
+    context,
+  );
+  const crossOrigin = await handlers.transitionStatus(
+    transitionRequest(
+      JSON.stringify({ status: ApplicationStatus.UNDER_REVIEW }),
+      "https://attacker.example",
+    ),
+    context,
+  );
+  const malformedJson = await handlers.transitionStatus(
+    transitionRequest("{"),
+    context,
+  );
+  const unknownField = await handlers.transitionStatus(
+    transitionRequest(
+      JSON.stringify({
+        status: ApplicationStatus.UNDER_REVIEW,
+        ownerId: "00000000-0000-4000-8000-000000000099",
+      }),
+    ),
+    context,
+  );
+  const missingOutcome = await handlers.transitionStatus(
+    transitionRequest(JSON.stringify({ status: ApplicationStatus.DECIDED })),
+    context,
+  );
+  const clientMetadata = await handlers.transitionStatus(
+    transitionRequest(
+      JSON.stringify({
+        status: ApplicationStatus.DECIDED,
+        decisionOutcome: "FUNDED",
+        decidedById: "00000000-0000-4000-8000-000000000099",
+        decidedAt: "2026-12-07T12:00:00.000Z",
+      }),
+    ),
+    context,
+  );
+  const malformedId = await handlers.transitionStatus(
+    transitionRequest(
+      JSON.stringify({ status: ApplicationStatus.UNDER_REVIEW }),
+    ),
+    { params: Promise.resolve({ applicationId: "not-an-id" }) },
+  );
+
+  assert.equal(success.status, 200);
+  assert.equal(success.headers.get("cache-control"), "private, no-store");
+  assert.equal(calls.transitionedBy, user.id);
+  assert.deepEqual(calls.transitionInput, {
+    status: ApplicationStatus.UNDER_REVIEW,
+  });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal(malformedJson.status, 400);
+  assert.equal(unknownField.status, 400);
+  assert.equal(missingOutcome.status, 400);
+  assert.equal(clientMetadata.status, 400);
+  assert.equal(malformedId.status, 400);
+});
+
+test("maps missing applications, decision conflicts, and unexpected errors safely", async () => {
+  const context = {
+    params: Promise.resolve({ applicationId: application.id }),
+  };
+  const path = `/api/applications/${application.id}/status`;
+  const transitionRequest = () =>
+    request(
+      path,
+      "POST",
+      JSON.stringify({ status: ApplicationStatus.UNDER_REVIEW }),
+    );
+  const missing = makeHandlers({
+    serviceOverrides: {
+      async transitionApplicationStatus() {
+        throw new ApplicationNotFoundError();
+      },
+    },
+  });
+  const conflict = makeHandlers({
+    serviceOverrides: {
+      async transitionApplicationStatus() {
+        throw new CompletedReviewThresholdError();
+      },
+    },
+  });
+  const unexpected = makeHandlers({
+    serviceOverrides: {
+      async transitionApplicationStatus() {
+        throw new Error("database details must stay private");
+      },
+    },
+  });
+
+  assert.equal(
+    (
+      await missing.handlers.transitionStatus(transitionRequest(), context)
+    ).status,
+    404,
+  );
+  const conflictResponse = await conflict.handlers.transitionStatus(
+    transitionRequest(),
+    context,
+  );
+  assert.equal(conflictResponse.status, 409);
+  const unexpectedResponse = await unexpected.handlers.transitionStatus(
+    transitionRequest(),
+    context,
+  );
+  assert.equal(unexpectedResponse.status, 500);
+  assert.doesNotMatch(await unexpectedResponse.text(), /database details/);
 });
 
 test("hides unexpected database errors from API responses", async () => {

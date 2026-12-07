@@ -1,4 +1,7 @@
-import { ApplicationStatus } from "@/generated/prisma/enums";
+import {
+  ApplicationStatus,
+  DecisionOutcome,
+} from "@/generated/prisma/enums";
 
 const APPLICATION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -6,6 +9,7 @@ const EMAIL_PATTERN =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const MONEY_PATTERN = /^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+export const DECISION_RATIONALE_MAX_LENGTH = 2000;
 const APPLICATION_FIELDS = [
   "organizationName",
   "contactEmail",
@@ -34,6 +38,14 @@ export type ApplicationInput = {
 };
 
 export type ApplicationPatch = Partial<ApplicationInput>;
+
+export type ApplicationStatusTransitionInput =
+  | { status: typeof ApplicationStatus.UNDER_REVIEW }
+  | {
+      status: typeof ApplicationStatus.DECIDED;
+      decisionOutcome: DecisionOutcome;
+      decisionRationale: string | null;
+    };
 
 export type ApplicationListQuery = {
   page: number;
@@ -163,6 +175,72 @@ export function parseCreateApplicationInput(value: unknown): ApplicationInput {
 
 export function parseApplicationPatch(value: unknown): ApplicationPatch {
   return validateFields(value, true);
+}
+
+export function parseApplicationStatusTransition(
+  value: unknown,
+): ApplicationStatusTransitionInput {
+  const errors: Record<string, string> = {};
+  if (!isRecord(value)) {
+    throw new InputValidationError({ form: "Enter a valid status transition." });
+  }
+
+  const allowedFields =
+    value.status === ApplicationStatus.DECIDED
+      ? new Set(["status", "decisionOutcome", "decisionRationale"])
+      : new Set(["status"]);
+  for (const key of Object.keys(value)) {
+    if (!allowedFields.has(key)) {
+      errors[key] = "This field is not accepted.";
+    }
+  }
+
+  if (value.status === ApplicationStatus.UNDER_REVIEW) {
+    if (Object.keys(errors).length > 0) {
+      throw new InputValidationError(errors);
+    }
+    return { status: ApplicationStatus.UNDER_REVIEW };
+  }
+
+  if (value.status !== ApplicationStatus.DECIDED) {
+    errors.status = "Select the next valid application status.";
+  }
+
+  const outcome = value.decisionOutcome;
+  if (
+    outcome !== DecisionOutcome.FUNDED &&
+    outcome !== DecisionOutcome.REJECTED
+  ) {
+    errors.decisionOutcome = "Choose Funded or Rejected.";
+  }
+
+  let decisionRationale: string | null = null;
+  if (value.decisionRationale !== undefined) {
+    if (typeof value.decisionRationale !== "string") {
+      errors.decisionRationale = "Enter a valid decision rationale.";
+    } else {
+      const rationale = value.decisionRationale.trim();
+      if (rationale.length > DECISION_RATIONALE_MAX_LENGTH) {
+        errors.decisionRationale = `Use ${DECISION_RATIONALE_MAX_LENGTH} characters or fewer.`;
+      } else {
+        decisionRationale = rationale || null;
+      }
+    }
+  }
+
+  if (
+    Object.keys(errors).length > 0 ||
+    (outcome !== DecisionOutcome.FUNDED &&
+      outcome !== DecisionOutcome.REJECTED)
+  ) {
+    throw new InputValidationError(errors);
+  }
+
+  return {
+    status: ApplicationStatus.DECIDED,
+    decisionOutcome: outcome,
+    decisionRationale,
+  };
 }
 
 function parseInteger(
