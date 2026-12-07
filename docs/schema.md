@@ -1,8 +1,8 @@
 # Database schema
 
 `prisma/schema.prisma` contains the approved models and validates with Prisma 7.10.1. The initial
-schema and Session migrations are applied to Neon. The additive migration for the application
-timeline enum values has been created but is not yet applied. Accepted product choices are in
+schema, Session, application timeline enum, and COI notification migrations are applied to Neon.
+Accepted product choices are in
 [decisions.md](decisions.md); pending behavior and workflow code are summarized in
 [architecture.md](architecture.md).
 
@@ -16,14 +16,14 @@ timeline enum values has been created but is not yet applied. Accepted product c
 - `DecisionOutcome`: `FUNDED`, `REJECTED`.
 - `TimelineEventType`: `APPLICATION_CREATED`, `STATUS_CHANGED`, `REVIEWER_ASSIGNED`,
   `REVIEWER_REMOVED`, `COMMENT`, `CONFLICT_DECLARED`, `APPLICATION_UPDATED`,
-  `APPLICATION_ARCHIVED`, `APPLICATION_RESTORED`. The last three enum values are in a pending
-  additive migration.
+  `APPLICATION_ARCHIVED`, `APPLICATION_RESTORED`.
 
 ### `User`
 
 `id UUID`, unique `email VARCHAR(320)`, `passwordHash TEXT`, `displayName TEXT`, `role
 UserRole`, `createdAt TIMESTAMPTZ`. Relations distinguish owned applications, decisions,
-reviewer/assigner assignment roles, reviews, conflicts, timeline actors, and alert dismissals.
+reviewer/assigner assignment roles, reviews, conflicts, timeline actors, alert dismissals, and
+Program Officer notifications.
 Hard deletes are restricted by referencing relations.
 
 ### `FundingRound`
@@ -69,14 +69,15 @@ default `DRAFT`, `createdAt`/`updatedAt TIMESTAMPTZ`, nullable `completedAt TIME
 Relations to application and reviewer. Unique `(applicationId, reviewerId)` prevents a second
 review across assignment episodes. Indexes `(applicationId, status)` and `(reviewerId, status)`.
 Drafts may be incomplete; completion requires three scores from 1–5 and nonblank written comments.
-Those checks and post-completion immutability are not implemented by Prisma schema alone.
+PostgreSQL checks and the completed-review immutability trigger provide database backstops.
 
 ### `ConflictDeclaration`
 
 `id UUID`, `applicationId UUID`, `reviewerId UUID`, `reason TEXT`, `createdAt TIMESTAMPTZ`.
 Belongs to an application and reviewer. Unique `(applicationId, reviewerId)`; index `reviewerId`.
-Conflict blocking, removal of an incomplete assignment, draft preservation, and reviewer-access
-revocation require application logic and a transaction.
+The review service transaction records the declaration, removes only an incomplete assignment,
+preserves its draft and history, appends timeline events, creates the PO notification, and
+immediately blocks subsequent reviewer access.
 
 ### `TimelineEvent`
 
@@ -93,7 +94,12 @@ SQL trigger; event payload validation is application logic.
 `(assignmentEpisodeId, programOfficerId, dismissedRevision)` and index
 `(programOfficerId, dismissedAt)`.
 
-No `InAppNotification` model is present; its delivery mechanism remains proposed.
+### `InAppNotification`
+
+`id UUID`, `programOfficerId UUID`, `applicationId UUID`, `conflictDeclarationId UUID`,
+`message VARCHAR(240)`, `createdAt TIMESTAMPTZ`, and nullable `readAt TIMESTAMPTZ`. Each conflict
+declaration can create at most one notification. Recipient/read-state and application indexes
+support the Program Officer view; foreign keys preserve the related history.
 
 ## Relationships and referential behavior
 
@@ -103,8 +109,9 @@ No `InAppNotification` model is present; its delivery mechanism remains proposed
   episode (`removedAt IS NULL AND completedAt IS NULL`); a partial unique SQL index is pending.
 - Application and reviewer have at most one review and one conflict declaration, each protected
   by a Prisma unique constraint.
-- Applications have many timeline events; events reference one actor and optionally an assignment
-  episode.
+- Applications have many timeline events and notifications; events reference one actor and
+  optionally an assignment episode.
+- Each notification belongs to the owning Program Officer and references its application and COI.
 - Assignment episodes have many PO/revision-specific alert dismissals.
 - All explicit relations use `onDelete: Restrict` and `onUpdate: Cascade`, protecting historical
   references from deletion.
@@ -115,7 +122,7 @@ No `InAppNotification` model is present; its delivery mechanism remains proposed
 `TIMESTAMPTZ`, and `JSONB`; enums; foreign keys; unique user email, review pair, conflict pair,
 and dismissal key; ordinary indexes; assignment history and due-date revision fields.
 
-**Requires custom SQL before production use:**
+**Existing PostgreSQL safeguards (preserved):**
 
 - Partial unique index for one active assignment episode per application/reviewer, using both
   `removedAt IS NULL` and `completedAt IS NULL`.
@@ -129,15 +136,14 @@ and dismissal key; ordinary indexes; assignment history and due-date revision fi
 - Trigger rejecting updates/deletes to all timeline events.
 - Decision-field consistency check (a Decided application must have an outcome, timestamp, and
   deciding PO; undecided applications must not).
-- Optional checks for positive due-date revisions and nonblank conflict reasons.
+- Nonblank conflict reason and assignment lifecycle protections.
 
-**Requires application transactions and server validation:** five-active-assignment limit and
-reviewer-row locking, counting only episodes with both lifecycle timestamps null; atomic completion
-of a review and its corresponding assignment episode; COI blocking/removal and access revocation;
-three-completed-review decision gate; legal lifecycle transitions; role/record-level authorization;
-incrementing the due-date revision on an actual date change; review-completion field validation;
-timeline event payload validation. Review completion and setting the assignment episode's
-`completedAt` must occur in the same transaction so neither can persist alone.
+**Implemented application transactions and server validation:** review completion and its
+assignment episode update are atomic; COI declaration, incomplete-assignment removal, timeline
+events, and the Program Officer notification are atomic. Reviewer identity comes from the
+authenticated session, and reviewer access requires an eligible assignment with no COI. Program
+Officer review and notification reads are owner-scoped. Assignment capacity, due-date changes,
+decisions, and other future workflows remain unimplemented.
 
 ## Validation and remaining work
 
@@ -148,7 +154,7 @@ npx prisma format --config prisma7.config.ts
 npx prisma validate --config prisma7.config.ts
 ```
 
-Both commands succeeded. This does not validate custom SQL, apply migrations, connect to Neon, or
-verify application behavior. No database or concurrency tests have been run. The reviewer-row
-lock still needs testing with the actual Neon adapter; the policy for whether zero requested
-amount is valid and the PO ownership visibility decision also remain unresolved.
+Both commands succeeded. The COI notification migration was deployed and `prisma migrate status`
+reported the database up to date. Unit tests cover review validation, authorization, draft and
+completion behavior, COI edge cases, transactional rollback, and owner scoping. The optional
+Neon integration suite is documented separately and is run only when explicitly enabled.

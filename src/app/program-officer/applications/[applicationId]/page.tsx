@@ -10,6 +10,7 @@ import {
 import { requirePageRole } from "@/lib/auth/page-auth";
 import { applicationService } from "@/lib/grant-applications/runtime";
 import { isApplicationId } from "@/lib/grant-applications/validation";
+import { reviewService } from "@/lib/reviews/runtime";
 import ApplicationsLoading from "../loading";
 
 const statusLabels: Record<ApplicationStatus, string> = {
@@ -72,6 +73,14 @@ async function ApplicationDetailPageContent({
     applicationId,
   );
   if (!application) {
+    notFound();
+  }
+  const completedReviews =
+    await reviewService.listOwnedApplicationCompletedReviews(
+      applicationId,
+      user.id,
+    );
+  if (!completedReviews) {
     notFound();
   }
   const query = await searchParams;
@@ -199,6 +208,70 @@ async function ApplicationDetailPageContent({
           continue their work.
         </p>
       ) : null}
+
+      <section
+        aria-labelledby="completed-reviews-heading"
+        className="surface-card p-5 sm:p-8"
+      >
+        <div className="border-b border-border pb-4">
+          <h3 className="text-lg font-semibold" id="completed-reviews-heading">
+            Completed reviews
+          </h3>
+          <p className="mt-1 text-sm text-muted">
+            Reviews submitted for this application.
+          </p>
+        </div>
+        {completedReviews.length === 0 ? (
+          <p className="py-5 text-sm text-muted">
+            No completed reviews have been submitted.
+          </p>
+        ) : (
+          <div className="divide-y divide-border">
+            {completedReviews.map((review) => (
+              <article className="py-5 last:pb-0" key={review.id}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <h4 className="font-semibold">{review.reviewerName}</h4>
+                  <p className="text-xs text-muted">
+                    Completed{" "}
+                    {review.completedAt
+                      ? formatApplicationDate(review.completedAt)
+                      : "—"}
+                  </p>
+                </div>
+                <dl className="mt-4 grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <dt className="text-xs font-semibold uppercase tracking-wide text-muted">
+                      Impact
+                    </dt>
+                    <dd className="mt-1 text-sm font-semibold">
+                      {review.impactScore} / 5
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs font-semibold uppercase tracking-wide text-muted">
+                      Feasibility
+                    </dt>
+                    <dd className="mt-1 text-sm font-semibold">
+                      {review.feasibilityScore} / 5
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs font-semibold uppercase tracking-wide text-muted">
+                      Budget Justification
+                    </dt>
+                    <dd className="mt-1 text-sm font-semibold">
+                      {review.budgetJustificationScore} / 5
+                    </dd>
+                  </div>
+                </dl>
+                <p className="mt-4 whitespace-pre-wrap text-sm leading-6">
+                  {review.comments}
+                </p>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

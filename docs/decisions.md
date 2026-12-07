@@ -9,14 +9,14 @@ No decision has actually been reversed yet. Do not invent a reversal; record one
 decision is later reconsidered and reversed. The assignment's genuine-reversal requirement remains
 outstanding.
 
-**Status note:** Accepted means the product or engineering choice was approved; it does not mean
-the behavior is implemented or verified. The eight-model Prisma schema has been implemented,
-formatted, and validated. Custom SQL safeguards, migrations, application workflows, and runtime
-verification remain pending unless an entry says otherwise.
+**Status note:** Each decision's status distinguishes approval from implementation and verification.
+Requirements 1–3 are implemented; the COI notification migration is applied, and review workflow
+validation results are recorded in the engineering journal. Assignment management and Requirements
+4–10 remain future work unless an entry says otherwise.
 
 ## Decision 1 — DEC-001 — Handling a conflict declared after assignment
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted and implemented; review/COI behavior covered by unit tests
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** A reviewer can declare a conflict, and a conflicted reviewer can never
   be assigned to that application. The assignment does not define what to do if the conflict is
@@ -36,17 +36,16 @@ verification remain pending unless an entry says otherwise.
   leaving completed evidence intact avoids rewriting a completed assessment.
 - **Trade-offs and risks:** A reviewer may already have seen or partially evaluated the
   application. A completed conflicted review remains visible to authorized users and may affect a
-  decision; the PO must be notified and decide how to handle it. The notification delivery
-  mechanism is not yet selected; in-app notification is a candidate, while email is an optional
-  assignment stretch feature.
+  decision; the PO is notified through the in-app notification view and decides how to handle it.
+  Email and push delivery are out of scope.
 - **Implementation implications:** Conflict creation and incomplete-assignment removal must be
   atomic with their timeline events and PO notification. Reviewer read/write authorization must
   require a current assignment and no conflict. Assignment creation and conflict declaration must
   serialize on the reviewer row.
-- **Verification plan:** Test conflict declared before assignment, during an active assignment
-  with and without a draft, concurrently with assignment creation, and after review completion.
-  Verify draft/history retention, reviewer access revocation, PO notification, and no completed
-  review mutation. Not run.
+- **Verification:** Unit tests cover active/incomplete and completed-assignment COI, preserved
+  draft/history, immediate access revocation, duplicate declaration, notification/timeline
+  rollback, and completed review preservation. Concurrent assignment creation belongs to
+  Requirement 5.
 
 ## Decision 2 — DEC-002 — Archiving does not cancel assignments
 
@@ -109,16 +108,17 @@ verification remain pending unless an entry says otherwise.
 
 ## Decision 3 — DEC-003 — Program Officer application visibility
 
-- **Status:** Proposed
+- **Status:** Accepted and implemented
 - **Topic:** Whether a PO can access applications owned by another PO.
-- **Chose:** Pending review.
-- **Rejected:** Pending review.
-- **Why:** The assignment requires an owner field and PO management, but does not specify whether
-  ownership is an access boundary.
+- **Chose:** Program Officers can access only applications they own, including application
+  details and completed reviews.
+- **Rejected:** Allowing every Program Officer to inspect all applications.
+- **Why:** Owner-scoped access is consistent with the application management boundary and avoids
+  exposing grant and reviewer data across officers.
 
 ## Decision 4 — DEC-004 — Assignment episodes and review records
 
-- **Status:** Accepted (schema implemented and validated; SQL/runtime behavior pending)
+- **Status:** Accepted and implemented; draft/completion behavior covered by unit tests
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** The same reviewer may be removed and later reassigned, while only one
   review may exist for that reviewer/application pair and an eligible draft must be resumable.
@@ -155,12 +155,12 @@ verification remain pending unless an entry says otherwise.
 
 ## Decision 5 — DEC-005 — Visibility of completed reviews
 
-- **Status:** Proposed
+- **Status:** Accepted and implemented
 - **Topic:** Whether assigned reviewers see other completed reviews before submitting their own.
-- **Chose:** Pending review.
-- **Rejected:** Pending review.
-- **Why:** The brief requires every completed review to appear on an application view but does not
-  specify reviewer-to-reviewer visibility or blind-review policy.
+- **Chose:** Reviewers see only their own completed reviews; completed-review details on an
+  application are visible only to its owning Program Officer.
+- **Rejected:** Exposing peer reviews to reviewers.
+- **Why:** This preserves reviewer privacy while fulfilling Program Officer oversight.
 
 ## Decision 6 — DEC-006 — Per-PO alert dismissal and due-date revisions
 
@@ -301,7 +301,7 @@ verification remain pending unless an entry says otherwise.
 
 ## Decision 13 — DEC-013 — Draft completeness and completion validation
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted and implemented; validation and completion tests cover these rules
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** Reviews may be saved as drafts and later completed; the assignment
   requires three 1–5 scores and written comments but does not specify whether drafts can be partial.
@@ -326,7 +326,7 @@ verification remain pending unless an entry says otherwise.
 
 ## Decision 14 — DEC-014 — Database protection for immutable records
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted and implemented; the existing completed-review and timeline triggers remain in force
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** Completed reviews cannot be changed and timeline events cannot be
   edited or deleted, including by a PO.
@@ -377,7 +377,7 @@ verification remain pending unless an entry says otherwise.
 
 ## Decision 16 — DEC-016 — Server-side RBAC and record-level authorization
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted and implemented; reviewer and Program Officer scopes have handler/service tests
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** The assignment explicitly requires role differences enforced on the
   server and reviewers limited to assigned applications.
@@ -397,23 +397,39 @@ verification remain pending unless an entry says otherwise.
   separate decision.
 - **Implementation implications:** Derive the actor from the verified session, check roles, and
   scope reviewer queries to active eligible assignments, except conflict-declared reviewers are
-  denied. PO ownership scope remains DEC-003 Proposed.
+  denied. PO ownership scope is owner-only under DEC-003.
 - **Verification plan:** Test each role against permitted and forbidden server actions, guessed
   application IDs, removed assignments, and conflicted assignments. Not run.
 - **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
+## Decision 17 — DEC-017 — Narrow in-app notifications for COI
+
+- **Status:** Accepted and implemented; additive migration applied
+- **Requirement / problem:** A Program Officer must be informed when a reviewer declares a COI.
+- **Approaches considered:** (1) Email or push notifications. (2) A general notification platform.
+  (3) A small persistent in-app record scoped to the owning Program Officer.
+- **Chose:** Persist one concise notification per conflict declaration, reference its application
+  and COI, and provide created/read timestamps in the Program Officer interface.
+- **Rejected:** Email, push, and a generalized notification platform.
+- **Why:** The requirement needs reliable in-app visibility, not additional delivery channels or
+  a broad notification subsystem.
+- **Implementation implications:** Create the notification in the same transaction as the COI
+  declaration and timeline events; enforce one notification per COI and scope reads by owner.
+- **Verification:** Handler/service tests verify owner-only visibility and transactional rollback;
+  migration `20261207150000_add_coi_notifications` was deployed successfully.
+
 ## Decision status register
 
 The original five numbered prompts above are retained. The concrete decisions are recorded below;
-Accepted means approved by the user, not implemented or verified.
+Statuses distinguish approval from implementation and verification.
 
 | Decision ID | Topic | Status |
 |---|---|---|
-| DEC-001 | Conflict declared after assignment | Accepted |
+| DEC-001 | Conflict declared after assignment | Accepted; implemented and unit-tested |
 | DEC-002 | Archived assignments remain active and alertable | Accepted |
-| DEC-003 | PO visibility by application owner | Proposed |
-| DEC-004 | Separate assignment episodes and review records | Accepted |
-| DEC-005 | Visibility of completed reviews to reviewers | Proposed |
+| DEC-003 | PO visibility by application owner | Accepted; implemented |
+| DEC-004 | Separate assignment episodes and review records | Accepted; implemented |
+| DEC-005 | Visibility of completed reviews to reviewers | Accepted; implemented |
 | DEC-006 | Per-PO alert dismissal tied to due-date revision | Accepted |
 | DEC-007 | Funded/Rejected decision fields | Accepted |
 | DEC-008 | Bulk assignment due date | Proposed |
@@ -421,13 +437,11 @@ Accepted means approved by the user, not implemented or verified.
 | DEC-010 | Additional timeline event types and visibility | Proposed |
 | DEC-011 | Reviewer-row lock for capacity/concurrency | Accepted; Neon integration test pending |
 | DEC-012 | Reviewer access to assigned archived applications | Accepted |
-| DEC-013 | Incomplete drafts and completion requirements | Accepted |
-| DEC-014 | Database immutability protection | Accepted |
+| DEC-013 | Incomplete drafts and completion requirements | Accepted; implemented and unit-tested |
+| DEC-014 | Database immutability protection | Accepted; existing triggers preserved |
 | DEC-015 | Transactional three-review decision threshold | Accepted |
 | DEC-016 | Server-side RBAC and record-level authorization | Accepted |
+| DEC-017 | Narrow in-app notifications for COI | Accepted; implemented and migration applied |
 
-The decisions above record accepted behavior, not end-to-end implementation. The Prisma schema has
-been implemented, formatted, and validated; these checks do not apply migrations or verify custom
-SQL, application workflows, or concurrency against Neon. Verification plans marked “Not run”
-remain pending. No decision has actually been reversed yet; the assignment's genuine-reversal
-requirement remains outstanding.
+Assignment management and the remaining Requirements 4–10 are still future work. No decision has
+actually been reversed yet; the assignment's genuine-reversal requirement remains outstanding.

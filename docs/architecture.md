@@ -1,19 +1,20 @@
 # Architecture and implementation status
 
-This describes the current project honestly: the Prisma schema is implemented and validated,
-while the application workflows and database safeguards are still pending. Accepted policies are
-recorded in [decisions.md](decisions.md).
+This describes the current project honestly: Requirements 1–3 are implemented, including
+authentication, Program Officer application management, reviewer workflows, and COI handling.
+Assignment management and Requirements 4–10 remain future work. Accepted policies are recorded
+in [decisions.md](decisions.md).
 
 ## Current components
 
-- **Next.js App Router:** the project still displays the starter home page. Fundora screens,
-  server handlers, authentication, and business logic have not been implemented.
-- **Prisma ORM 7.10.1:** `prisma/schema.prisma` defines the eight approved models and relations.
-  The existing `prisma-client` generator, custom output path, PostgreSQL provider, and
-  `prisma7.config.ts` are preserved. Formatting and schema validation succeeded.
-- **Neon PostgreSQL:** the project is configured for PostgreSQL, but no migration has been
-  created or applied and no database operation has been run for this schema.
-- **Browser:** no Fundora UI or charting workflow is implemented yet.
+- **Next.js App Router:** authenticated dashboard pages and server APIs implement Requirements
+  1–3. Reviewer review and COI operations are role- and record-scoped on the server.
+- **Prisma ORM 7.10.1:** `prisma/schema.prisma` uses the existing generated-client output and
+  `prisma7.config.ts`; review writes and COI handling use interactive transactions.
+- **Neon PostgreSQL:** the additive notification migration has been deployed and Prisma reports
+  the migration history up to date.
+- **Browser:** the shared dashboard provides application management, reviewer assignments and
+  review forms, completed reviews, and a Program Officer notification section.
 
 ## Target request flow: assigning a reviewer
 
@@ -37,15 +38,15 @@ adapter. The partial unique index is also pending custom SQL.
 
 | Mandatory goal | Current state |
 |---|---|
-| 1. Authentication and server-side RBAC | `User` role schema exists; authentication and authorization code are not implemented. |
-| 2. Application CRUD, archive and restore | Program Officer-owned CRUD, list search/filters/pagination, and soft archive/restore with transactional timeline events are implemented. The additive timeline-enum migration is pending deployment. |
-| 3. Reviews, scores, completion and COI | Review and conflict models exist; validation, conflict handling, review workflow and immutability trigger are pending. |
+| 1. Authentication and server-side RBAC | Database-backed sessions, login/logout, disabled-user checks, and server-side role helpers are implemented. |
+| 2. Application CRUD, archive and restore | Owner-scoped APIs and pages, validation, database pagination, and transactional application timeline events are implemented. |
+| 3. Reviews, scores, completion and COI | Drafts, scoring, completion, COI, transactional timeline/notification writes, owner-scoped PO visibility, and reviewer access revocation are implemented. |
 | 4. Status lifecycle and three-review gate | Status/decision fields exist; transition logic and transactional review-count gate are pending. |
 | 5. Assignments, capacity and due dates | Assignment episode and due-date fields exist; assignment services, capacity transaction, and Neon test are pending. |
 | 6. Server-side search, filters, sorting and pagination | Some supporting indexes exist; query and UI behavior are not implemented. |
 | 7. Bulk assignment and CSV export | Supporting round, assignment and review models exist; bulk operation and export are not implemented. |
 | 8. Dashboard analytics | Data fields support planned metrics; aggregation and dashboard UI are not implemented. |
-| 9. Timeline and comments | The append-only trigger is in place; application create/update/archive/restore events are written transactionally. Comment and remaining workflow event writers are pending. |
+| 9. Timeline and comments | The append-only trigger is in place; application and review/COI events are written transactionally. Comment workflows remain future work. |
 | 10. Overdue alerts and dismissal | Due-date revision and dismissal models exist; alert query, badge, UI, and end-to-end behavior are pending. |
 
 ## Accepted behavior and pending safeguards
@@ -54,8 +55,8 @@ adapter. The partial unique index is also pending custom SQL.
   not cancel assignments. Reviewers retain access to their existing assigned work; active,
   incomplete archived assignments count toward capacity and can appear as Archived overdue alerts.
 - **Conflict (DEC-001):** a conflict removes an incomplete assignment, preserves the episode and
-  draft, blocks reviewer access, and notifies the PO. The notification delivery mechanism remains
-  undecided; no notification model or delivery code exists.
+  draft, blocks reviewer access, and notifies the PO through the transactional in-app notification
+  model. A completed review and assignment episode remain untouched.
 - **Assignment history (DEC-004):** each assignment period is a separate episode; one review
   exists per application/reviewer pair. Removal and completion are separate events. Completion
   sets `completedAt`, releases capacity, and preserves the episode; removal sets `removedAt`.
@@ -64,12 +65,10 @@ adapter. The partial unique index is also pending custom SQL.
 - **Decision (DEC-007, DEC-015):** store Funded/Rejected, deciding PO, timestamp, and optional
   rationale; require three completed reviews before the Decided transition.
 - **Authorization (DEC-016):** every future protected server operation must enforce role and
-  record access. Hiding UI controls alone is insufficient. PO ownership scope remains Proposed
-  under DEC-003.
+  record access. Hiding UI controls alone is insufficient. Completed-review visibility on
+  application details is scoped to the owning Program Officer.
 
-PostgreSQL triggers for completed-review immutability, completed-assignment due-date/removal
-protection, assignment-history retention, and append-only timeline behavior; score and decision
-checks; and the partial assignment index with both lifecycle predicates still require SQL
-migrations. Review completion and setting the corresponding assignment episode's `completedAt`
-must be atomic in one application transaction. No migrations, routes, authentication, UI, or
-integration tests have been completed.
+The existing PostgreSQL safeguards enforce score bounds, completed-review immutability,
+assignment history, and append-only timeline behavior. Review completion and setting the
+corresponding assignment episode's `completedAt` are atomic. Assignment management, decision
+workflows, and Requirements 4–10 remain unimplemented.

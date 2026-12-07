@@ -73,13 +73,13 @@ export const dashboardNavigationItems: Record<
       key: "my-assignments",
       label: "My Assignments",
       icon: "assignments",
-      comingSoon: true,
+      href: "/reviewer/assignments",
     },
     {
       key: "completed-reviews",
       label: "Completed Reviews",
       icon: "applications",
-      comingSoon: true,
+      href: "/reviewer/completed-reviews",
     },
     {
       key: "profile",

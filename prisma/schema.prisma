@@ -63,6 +63,7 @@ model User {
   conflictDeclarations    ConflictDeclaration[]
   timelineEvents          TimelineEvent[]             @relation("TimelineActor")
   alertDismissals         AlertDismissal[]            @relation("AlertDismissalProgramOfficer")
+  notifications           InAppNotification[]         @relation("NotificationRecipient")
   sessions                Session[]
 
   @@map("users")
@@ -118,6 +119,7 @@ model GrantApplication {
   reviews              Review[]
   conflictDeclarations ConflictDeclaration[]
   timelineEvents       TimelineEvent[]
+  notifications        InAppNotification[]
 
   @@index([fundingRoundId, status])
   @@index([ownerId])
@@ -187,12 +189,31 @@ model ConflictDeclaration {
   reason        String   @db.Text
   createdAt     DateTime @default(now()) @db.Timestamptz(6)
 
-  application GrantApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  reviewer    User             @relation(fields: [reviewerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  application       GrantApplication   @relation(fields: [applicationId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  reviewer          User               @relation(fields: [reviewerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  inAppNotification InAppNotification?
 
   @@unique([applicationId, reviewerId])
   @@index([reviewerId])
   @@map("conflict_declarations")
+}
+
+model InAppNotification {
+  id                    String    @id @default(uuid()) @db.Uuid
+  programOfficerId      String    @db.Uuid
+  applicationId         String    @db.Uuid
+  conflictDeclarationId String    @unique @db.Uuid
+  message               String    @db.VarChar(240)
+  createdAt             DateTime  @default(now()) @db.Timestamptz(6)
+  readAt                DateTime? @db.Timestamptz(6)
+
+  programOfficer      User                @relation("NotificationRecipient", fields: [programOfficerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  application         GrantApplication    @relation(fields: [applicationId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  conflictDeclaration ConflictDeclaration @relation(fields: [conflictDeclarationId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([programOfficerId, readAt, createdAt])
+  @@index([applicationId, createdAt])
+  @@map("in_app_notifications")
 }
 
 model TimelineEvent {

@@ -181,3 +181,27 @@ The final observed validation passed: `npm test` reported 52 passed and 0 failed
 active/archived application lists, an archived detail with its restore action, funding-round
 options, and logout. I did not create or mutate application records in Neon; database-backed
 mutation testing remains pending migration deployment.
+
+## Implement Requirement 3 reviews and conflicts of interest
+
+I asked the AI agent to implement drafts, scoring, review completion, reviewer access restrictions,
+COI declaration and handling, owner-scoped Program Officer review visibility, transactional
+timeline events, and in-app PO notifications. I required reuse of existing database safeguards,
+no changes to seed data, dependency-injected tests, an additive notification migration, and no
+work on Requirements 4 or 5 beyond reusable assignment/COI contracts.
+
+The implementation adds reviewer and notification APIs, reviewer assignment/review pages,
+completed-review visibility on owned application details, and a Program Officer notification
+section. It creates a review and completes the corresponding assignment atomically; COI records
+the declaration, conditionally removes only incomplete work, preserves draft/history, appends
+timeline events, and notifies the owning PO in one transaction. All reviewer identity is derived
+from the session. The additive migration `20261207150000_add_coi_notifications` was applied to
+Neon. An accidental relation that referenced a nonexistent review notification column was
+removed after the Neon trigger test exposed it; no second migration was needed. Review transaction
+limits were raised after the rollback-safe Neon COI test exceeded Prisma's default five-second
+timeout.
+
+Final validation passed: `npm test` reported 79 passed, 0 failed, and 4 opt-in integration tests
+skipped; the three enabled Neon integration tests passed. Targeted ESLint, `npx tsc --noEmit`,
+Prisma validation, and `npm run build` also passed. Integration writes were rolled back, the
+completed-review trigger test made no data change, and `prisma/seed.ts` was not modified.

@@ -5,8 +5,8 @@ import {
   type AuthenticatedUser,
 } from "@/lib/auth/authorization";
 import {
-  hasJsonContentType,
   isSameOriginRequest,
+  readBoundedJsonBody,
 } from "@/lib/auth/request-security";
 import {
   ApplicationNotFoundError,
@@ -89,95 +89,17 @@ function badRequest(message: string, fields?: Record<string, string>) {
 }
 
 async function readJsonBody(request: Request): Promise<JsonBodyResult> {
-  if (!hasJsonContentType(request)) {
-    return {
-      ok: false,
-      response: jsonResponse({ error: "Send application data as JSON." }, 415),
-    };
-  }
-
-  const contentLength = request.headers.get("content-length");
-  if (contentLength !== null) {
-    const declaredLength = Number(contentLength);
-    if (!Number.isSafeInteger(declaredLength) || declaredLength < 0) {
-      return {
+  const result = await readBoundedJsonBody(
+    request,
+    MAX_BODY_BYTES,
+    "Send application data as JSON.",
+  );
+  return result.ok
+    ? result
+    : {
         ok: false,
-        response: jsonResponse({ error: "Invalid request." }, 400),
+        response: jsonResponse({ error: result.message }, result.status),
       };
-    }
-    if (declaredLength > MAX_BODY_BYTES) {
-      return {
-        ok: false,
-        response: jsonResponse({ error: "Request body is too large." }, 413),
-      };
-    }
-  }
-
-  if (!request.body) {
-    return {
-      ok: false,
-      response: jsonResponse({ error: "Invalid JSON request body." }, 400),
-    };
-  }
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  let tooLarge = false;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (value.byteLength > MAX_BODY_BYTES - totalBytes) {
-        tooLarge = true;
-        break;
-      }
-      totalBytes += value.byteLength;
-      chunks.push(value);
-    }
-  } catch {
-    return {
-      ok: false,
-      response: jsonResponse({ error: "Invalid request body." }, 400),
-    };
-  } finally {
-    if (tooLarge) {
-      try {
-        await reader.cancel();
-      } catch {
-        // The size-limit response remains authoritative if cancellation fails.
-      }
-    }
-    reader.releaseLock();
-  }
-
-  if (tooLarge) {
-    return {
-      ok: false,
-      response: jsonResponse({ error: "Request body is too large." }, 413),
-    };
-  }
-
-  const bytes = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-
-  try {
-    return {
-      ok: true,
-      value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-    };
-  } catch {
-    return {
-      ok: false,
-      response: jsonResponse({ error: "Invalid JSON request body." }, 400),
-    };
-  }
 }
 
 function parseId(id: string): string {

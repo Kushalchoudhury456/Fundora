@@ -199,3 +199,36 @@ errors, and rollback behavior when timeline writes fail. Targeted ESLint, `npx t
 lists, opened an archived detail, verified the restore control and database-backed funding-round
 options, and signed out. I did not submit application mutations or create test application
 records in Neon.
+
+## Requirement 3: reviews, scoring, completion, and conflicts
+
+I authorized the complete reviewer workflow using the existing review, conflict, assignment
+episode, and append-only timeline structures. Review APIs derive reviewer identity from the
+authenticated session, require a currently eligible assignment and no COI, and scope completed
+review lists to that reviewer. Drafts support partial scores and comments; completion validates
+all three 1–5 scores and nonblank comments, then marks the review and assignment episode complete
+in one transaction. Completed review edits remain blocked by both service checks and the existing
+database trigger.
+
+COI declaration is reviewer-scoped and requires an assigned application. The transaction creates
+the declaration and `CONFLICT_DECLARED` event, removes only an incomplete assignment with a
+`REVIEWER_REMOVED` event, preserves its draft and assignment episode, and creates a concise
+notification for the application-owning Program Officer. A completed review and completed
+assignment episode remain unchanged; later reviewer requests are denied immediately. Program
+Officers see completed reviews only on applications they own. I exposed the reusable reviewer-lock
+and COI-check contracts for Requirement 5 without adding assignment management.
+
+The additive migration `20261207150000_add_coi_notifications` creates the narrow persistent
+notification model and was applied to Neon. Prisma then reported all four migrations up to date.
+During integration validation I found an unintended Prisma relation that generated a query for a
+notification foreign-key column absent from the additive migration; I removed that unrelated
+relation because notifications belong to COI declarations, not reviews. The rollback-safe COI
+integration case also exceeded Prisma's default five-second transaction window against Neon, so
+review transactions now allow a 15-second execution window and 10-second acquisition wait.
+
+`npm test` passed 79 tests with 0 failures and 4 opt-in database tests skipped. The three
+rollback-safe Neon integration tests passed when explicitly enabled, including atomic review
+completion, COI rollback/history preservation, and the completed-review trigger. Targeted ESLint,
+`npx tsc --noEmit`, Prisma validation, and `npm run build` all passed. The integration probes
+rolled back their writes; the trigger test attempted only a rejected update. No seed data was
+changed.

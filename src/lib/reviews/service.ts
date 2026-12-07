@@ -1,0 +1,477 @@
+import {
+  ApplicationStatus,
+  ReviewStatus,
+  TimelineEventType,
+} from "@/generated/prisma/enums";
+import {
+  assertNoConflictForAssignment,
+  ConflictPreventsAssignmentError,
+  lockReviewerForAssignment,
+  type ConflictDeclarationReader,
+} from "./assignment-eligibility";
+import type {
+  ReviewCompletionInput,
+  ReviewDraftInput,
+} from "./validation";
+import { ReviewInputValidationError } from "./validation";
+
+export type ReviewRecord = {
+  id: string;
+  applicationId: string;
+  reviewerId: string;
+  impactScore: number | null;
+  feasibilityScore: number | null;
+  budgetJustificationScore: number | null;
+  comments: string | null;
+  status: ReviewStatus;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+};
+
+export type ReviewApplication = {
+  id: string;
+  organizationName: string;
+  contactEmail: string;
+  amountRequested: string;
+  submissionDate: string;
+  status: ApplicationStatus;
+  archivedAt: string | null;
+  ownerId: string;
+  fundingRound: { id: string; name: string };
+};
+
+export type AssignmentRecord = {
+  id: string;
+  applicationId: string;
+  reviewerId: string;
+  dueDate: string;
+  assignedAt: string;
+  removedAt: string | null;
+  completedAt: string | null;
+  application: ReviewApplication;
+};
+
+export type ReviewerAssignment = AssignmentRecord & {
+  review: ReviewRecord | null;
+};
+
+export type CompletedReviewForReviewer = ReviewRecord & {
+  application: Pick<
+    ReviewApplication,
+    "id" | "organizationName" | "archivedAt" | "fundingRound"
+  >;
+};
+
+export type CompletedReviewForOwner = Omit<
+  ReviewRecord,
+  "applicationId" | "reviewerId" | "status" | "createdAt" | "updatedAt"
+> & {
+  reviewerName: string;
+};
+
+export type ProgramOfficerNotification = {
+  id: string;
+  applicationId: string;
+  message: string;
+  createdAt: string;
+  readAt: string | null;
+  application: { organizationName: string };
+};
+
+export type TimelineEventInput = {
+  applicationId: string;
+  actorId: string;
+  assignmentEpisodeId: string | null;
+  eventType: TimelineEventType;
+  payload: Record<string, string | boolean>;
+};
+
+export interface ReviewTransaction extends ConflictDeclarationReader {
+  lockReviewer(reviewerId: string): Promise<void>;
+  findActiveAssignment(
+    applicationId: string,
+    reviewerId: string,
+  ): Promise<AssignmentRecord | null>;
+  findCompletedAssignment(
+    applicationId: string,
+    reviewerId: string,
+  ): Promise<AssignmentRecord | null>;
+  findReview(
+    applicationId: string,
+    reviewerId: string,
+  ): Promise<ReviewRecord | null>;
+  createReview(
+    applicationId: string,
+    reviewerId: string,
+    data: ReviewDraftInput,
+    status?: ReviewStatus,
+    completedAt?: string,
+  ): Promise<ReviewRecord>;
+  updateDraftReview(
+    reviewId: string,
+    data: ReviewDraftInput,
+  ): Promise<ReviewRecord>;
+  updateDraftAsCompleted(
+    reviewId: string,
+    data: ReviewCompletionInput,
+    completedAt: string,
+  ): Promise<ReviewRecord>;
+  completeAssignment(
+    assignmentEpisodeId: string,
+    completedAt: string,
+  ): Promise<boolean>;
+  removeActiveAssignment(
+    assignmentEpisodeId: string,
+    removedAt: string,
+  ): Promise<boolean>;
+  createConflictDeclaration(data: {
+    applicationId: string;
+    reviewerId: string;
+    reason: string;
+  }): Promise<{ id: string; createdAt: string }>;
+  createTimelineEvent(event: TimelineEventInput): Promise<void>;
+  createNotification(data: {
+    programOfficerId: string;
+    applicationId: string;
+    conflictDeclarationId: string;
+    message: string;
+  }): Promise<ProgramOfficerNotification>;
+}
+
+export interface ReviewRepository {
+  listReviewerAssignments(reviewerId: string): Promise<ReviewerAssignment[]>;
+  getReviewerAssignment(
+    applicationId: string,
+    reviewerId: string,
+  ): Promise<ReviewerAssignment | null>;
+  listReviewerCompletedReviews(
+    reviewerId: string,
+  ): Promise<CompletedReviewForReviewer[]>;
+  listOwnedApplicationCompletedReviews(
+    applicationId: string,
+    programOfficerId: string,
+  ): Promise<CompletedReviewForOwner[] | null>;
+  listProgramOfficerNotifications(
+    programOfficerId: string,
+  ): Promise<ProgramOfficerNotification[]>;
+  markProgramOfficerNotificationRead(
+    notificationId: string,
+    programOfficerId: string,
+    readAt: string,
+  ): Promise<ProgramOfficerNotification | null>;
+  transaction<T>(
+    work: (transaction: ReviewTransaction) => Promise<T>,
+  ): Promise<T>;
+}
+
+export class ReviewAssignmentNotFoundError extends Error {
+  constructor() {
+    super("The assigned application is not available.");
+    this.name = "ReviewAssignmentNotFoundError";
+  }
+}
+
+export class ReviewConflictAccessError extends Error {
+  constructor() {
+    super("Access is blocked for this conflict declaration.");
+    this.name = "ReviewConflictAccessError";
+  }
+}
+
+export class ReviewAlreadyCompletedError extends Error {
+  constructor() {
+    super("Completed reviews cannot be changed.");
+    this.name = "ReviewAlreadyCompletedError";
+  }
+}
+
+export class DuplicateConflictDeclarationError extends Error {
+  constructor() {
+    super("A conflict has already been declared for this application.");
+    this.name = "DuplicateConflictDeclarationError";
+  }
+}
+
+export class ReviewCompletionValidationError extends Error {
+  constructor() {
+    super("All scores and nonblank comments are required to complete a review.");
+    this.name = "ReviewCompletionValidationError";
+  }
+}
+
+function isReviewableApplication(status: ApplicationStatus): boolean {
+  return (
+    status === ApplicationStatus.ASSIGNED ||
+    status === ApplicationStatus.UNDER_REVIEW
+  );
+}
+
+function assertCompletionInput(input: ReviewCompletionInput): void {
+  const scores = [
+    input.impactScore,
+    input.feasibilityScore,
+    input.budgetJustificationScore,
+  ];
+  if (
+    scores.some(
+      (score) =>
+        !Number.isInteger(score) || score < 1 || score > 5,
+    ) ||
+    typeof input.comments !== "string" ||
+    !input.comments.trim()
+  ) {
+    throw new ReviewCompletionValidationError();
+  }
+}
+
+function asDraftInput(input: ReviewCompletionInput): ReviewDraftInput {
+  return {
+    impactScore: input.impactScore,
+    feasibilityScore: input.feasibilityScore,
+    budgetJustificationScore: input.budgetJustificationScore,
+    comments: input.comments.trim(),
+  };
+}
+
+export function createReviewService(repository: ReviewRepository) {
+  return {
+    listReviewerAssignments(reviewerId: string) {
+      return repository.listReviewerAssignments(reviewerId);
+    },
+
+    getReviewerAssignment(applicationId: string, reviewerId: string) {
+      return repository.getReviewerAssignment(applicationId, reviewerId);
+    },
+
+    listReviewerCompletedReviews(reviewerId: string) {
+      return repository.listReviewerCompletedReviews(reviewerId);
+    },
+
+    listOwnedApplicationCompletedReviews(
+      applicationId: string,
+      programOfficerId: string,
+    ) {
+      return repository.listOwnedApplicationCompletedReviews(
+        applicationId,
+        programOfficerId,
+      );
+    },
+
+    listProgramOfficerNotifications(programOfficerId: string) {
+      return repository.listProgramOfficerNotifications(programOfficerId);
+    },
+
+    markProgramOfficerNotificationRead(
+      notificationId: string,
+      programOfficerId: string,
+    ) {
+      return repository.markProgramOfficerNotificationRead(
+        notificationId,
+        programOfficerId,
+        new Date().toISOString(),
+      );
+    },
+
+    saveDraft(
+      reviewerId: string,
+      applicationId: string,
+      input: ReviewDraftInput,
+    ) {
+      return repository.transaction(async (transaction) => {
+        await lockReviewerForAssignment(transaction, reviewerId);
+        const assignment = await requireActiveAssignment(
+          transaction,
+          applicationId,
+          reviewerId,
+        );
+        if (!isReviewableApplication(assignment.application.status)) {
+          throw new ReviewAssignmentNotFoundError();
+        }
+
+        const current = await transaction.findReview(applicationId, reviewerId);
+        if (current?.status === ReviewStatus.COMPLETED) {
+          throw new ReviewAlreadyCompletedError();
+        }
+        return current
+          ? transaction.updateDraftReview(current.id, input)
+          : transaction.createReview(
+              applicationId,
+              reviewerId,
+              input,
+              ReviewStatus.DRAFT,
+            );
+      });
+    },
+
+    completeReview(
+      reviewerId: string,
+      applicationId: string,
+      input: ReviewCompletionInput,
+    ) {
+      assertCompletionInput(input);
+      return repository.transaction(async (transaction) => {
+        await lockReviewerForAssignment(transaction, reviewerId);
+        const assignment = await requireActiveAssignment(
+          transaction,
+          applicationId,
+          reviewerId,
+        );
+        if (!isReviewableApplication(assignment.application.status)) {
+          throw new ReviewAssignmentNotFoundError();
+        }
+
+        const current = await transaction.findReview(applicationId, reviewerId);
+        if (current?.status === ReviewStatus.COMPLETED) {
+          throw new ReviewAlreadyCompletedError();
+        }
+
+        const completedAt = new Date().toISOString();
+        const review = current
+          ? await transaction.updateDraftAsCompleted(
+              current.id,
+              input,
+              completedAt,
+            )
+          : await transaction.createReview(
+              applicationId,
+              reviewerId,
+              asDraftInput(input),
+              ReviewStatus.COMPLETED,
+              completedAt,
+            );
+        const assignmentCompleted = await transaction.completeAssignment(
+          assignment.id,
+          completedAt,
+        );
+        if (!assignmentCompleted) {
+          throw new ReviewAssignmentNotFoundError();
+        }
+        return review;
+      });
+    },
+
+    declareConflict(
+      reviewerId: string,
+      applicationId: string,
+      reason: string,
+    ) {
+      const normalizedReason = reason.trim();
+      if (!normalizedReason || normalizedReason.length > 2_000) {
+        throw new ReviewInputValidationError({
+          reason: "Enter a valid reason for declaring the conflict.",
+        });
+      }
+
+      return repository.transaction(async (transaction) => {
+        await lockReviewerForAssignment(transaction, reviewerId);
+        if (
+          await transaction.hasConflictDeclaration(applicationId, reviewerId)
+        ) {
+          throw new DuplicateConflictDeclarationError();
+        }
+
+        const activeAssignment = await transaction.findActiveAssignment(
+          applicationId,
+          reviewerId,
+        );
+        const completedAssignment = activeAssignment
+          ? null
+          : await transaction.findCompletedAssignment(
+              applicationId,
+              reviewerId,
+            );
+        const assignment = activeAssignment ?? completedAssignment;
+        if (!assignment) {
+          throw new ReviewAssignmentNotFoundError();
+        }
+
+        const review = await transaction.findReview(applicationId, reviewerId);
+        if (
+          !activeAssignment &&
+          (completedAssignment?.completedAt === null ||
+            review?.status !== ReviewStatus.COMPLETED)
+        ) {
+          throw new ReviewAssignmentNotFoundError();
+        }
+
+        const declaration = await transaction.createConflictDeclaration({
+          applicationId,
+          reviewerId,
+          reason: normalizedReason,
+        });
+        await transaction.createTimelineEvent({
+          applicationId,
+          actorId: reviewerId,
+          assignmentEpisodeId: assignment.id,
+          eventType: TimelineEventType.CONFLICT_DECLARED,
+          payload: { conflictDeclarationId: declaration.id },
+        });
+
+        if (
+          activeAssignment &&
+          review?.status !== ReviewStatus.COMPLETED
+        ) {
+          const removedAt = new Date().toISOString();
+          const removed = await transaction.removeActiveAssignment(
+            activeAssignment.id,
+            removedAt,
+          );
+          if (!removed) {
+            throw new ReviewAssignmentNotFoundError();
+          }
+          await transaction.createTimelineEvent({
+            applicationId,
+            actorId: reviewerId,
+            assignmentEpisodeId: activeAssignment.id,
+            eventType: TimelineEventType.REVIEWER_REMOVED,
+            payload: { reason: "conflict_of_interest" },
+          });
+        }
+
+        await transaction.createNotification({
+          programOfficerId: assignment.application.ownerId,
+          applicationId,
+          conflictDeclarationId: declaration.id,
+          message:
+            "A reviewer declared a conflict of interest for this application.",
+        });
+
+        return {
+          conflictDeclarationId: declaration.id,
+          assignmentRemoved:
+            activeAssignment !== null &&
+            review?.status !== ReviewStatus.COMPLETED,
+        };
+      });
+    },
+  };
+}
+
+async function requireActiveAssignment(
+  transaction: ReviewTransaction,
+  applicationId: string,
+  reviewerId: string,
+): Promise<AssignmentRecord> {
+  try {
+    await assertNoConflictForAssignment(
+      transaction,
+      applicationId,
+      reviewerId,
+    );
+  } catch (error) {
+    if (error instanceof ConflictPreventsAssignmentError) {
+      throw new ReviewConflictAccessError();
+    }
+    throw error;
+  }
+
+  const assignment = await transaction.findActiveAssignment(
+    applicationId,
+    reviewerId,
+  );
+  if (!assignment) {
+    throw new ReviewAssignmentNotFoundError();
+  }
+  return assignment;
+}

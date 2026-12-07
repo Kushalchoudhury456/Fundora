@@ -1,0 +1,367 @@
+import "server-only";
+
+import {
+  authErrorResponse,
+  type AuthenticatedUser,
+} from "@/lib/auth/authorization";
+import {
+  isSameOriginRequest,
+  readBoundedJsonBody,
+} from "@/lib/auth/request-security";
+import {
+  DuplicateConflictDeclarationError,
+  ReviewAlreadyCompletedError,
+  ReviewAssignmentNotFoundError,
+  ReviewCompletionValidationError,
+  ReviewConflictAccessError,
+} from "./service";
+import {
+  isNotificationId,
+  isReviewApplicationId,
+  parseConflictDeclarationInput,
+  parseReviewCompletionInput,
+  parseReviewDraftInput,
+  ReviewInputValidationError,
+} from "./validation";
+import type {
+  CompletedReviewForOwner,
+  CompletedReviewForReviewer,
+  ProgramOfficerNotification,
+  ReviewRecord,
+  ReviewerAssignment,
+} from "./service";
+
+const REVIEW_BODY_MAX_BYTES = 24 * 1024;
+const COI_BODY_MAX_BYTES = 8 * 1024;
+const SMALL_BODY_MAX_BYTES = 1024;
+const PRIVATE_HEADERS = { "Cache-Control": "private, no-store" };
+
+export type ReviewHandlerService = {
+  listReviewerAssignments: (reviewerId: string) => Promise<ReviewerAssignment[]>;
+  getReviewerAssignment: (
+    applicationId: string,
+    reviewerId: string,
+  ) => Promise<ReviewerAssignment | null>;
+  listReviewerCompletedReviews: (
+    reviewerId: string,
+  ) => Promise<CompletedReviewForReviewer[]>;
+  saveDraft: (
+    reviewerId: string,
+    applicationId: string,
+    input: ReturnType<typeof parseReviewDraftInput>,
+  ) => Promise<ReviewRecord>;
+  completeReview: (
+    reviewerId: string,
+    applicationId: string,
+    input: ReturnType<typeof parseReviewCompletionInput>,
+  ) => Promise<ReviewRecord>;
+  declareConflict: (
+    reviewerId: string,
+    applicationId: string,
+    reason: string,
+  ) => Promise<{ conflictDeclarationId: string; assignmentRemoved: boolean }>;
+  listOwnedApplicationCompletedReviews: (
+    applicationId: string,
+    programOfficerId: string,
+  ) => Promise<CompletedReviewForOwner[] | null>;
+  listProgramOfficerNotifications: (
+    programOfficerId: string,
+  ) => Promise<ProgramOfficerNotification[]>;
+  markProgramOfficerNotificationRead: (
+    notificationId: string,
+    programOfficerId: string,
+  ) => Promise<ProgramOfficerNotification | null>;
+};
+
+export type ReviewHandlerDependencies = {
+  requireReviewer: () => Promise<AuthenticatedUser>;
+  requireProgramOfficer: () => Promise<AuthenticatedUser>;
+  service: ReviewHandlerService;
+};
+
+type ApplicationRouteContext = {
+  params: Promise<{ applicationId: string }>;
+};
+type NotificationRouteContext = {
+  params: Promise<{ notificationId: string }>;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: PRIVATE_HEADERS });
+}
+
+function badRequest(message: string, fields?: Record<string, string>) {
+  return jsonResponse(
+    fields ? { error: message, fields } : { error: message },
+    400,
+  );
+}
+
+function getErrorResponse(error: unknown): Response | null {
+  const authentication = authErrorResponse(error);
+  if (authentication) {
+    return jsonResponse(
+      { error: error instanceof Error ? error.message : "Authentication required." },
+      authentication.status,
+    );
+  }
+  if (error instanceof ReviewInputValidationError) {
+    return badRequest("Review the highlighted fields.", error.fieldErrors);
+  }
+  if (error instanceof ReviewAssignmentNotFoundError) {
+    return jsonResponse({ error: "Assigned application not found." }, 404);
+  }
+  if (error instanceof ReviewConflictAccessError) {
+    return jsonResponse({ error: "Access to this application is blocked." }, 403);
+  }
+  if (error instanceof ReviewAlreadyCompletedError) {
+    return jsonResponse({ error: "Completed reviews cannot be changed." }, 409);
+  }
+  if (error instanceof DuplicateConflictDeclarationError) {
+    return jsonResponse(
+      { error: "A conflict has already been declared for this application." },
+      409,
+    );
+  }
+  if (error instanceof ReviewCompletionValidationError) {
+    return badRequest("Complete all scores and comments before submitting.", {
+      form: "All scores and nonblank comments are required.",
+    });
+  }
+  return null;
+}
+
+function parseApplicationId(value: string): string {
+  if (!isReviewApplicationId(value)) {
+    throw new ReviewInputValidationError({
+      applicationId: "Enter a valid application ID.",
+    });
+  }
+  return value;
+}
+
+async function readJson(
+  request: Request,
+  maxBytes: number,
+  contentTypeMessage: string,
+): Promise<{ ok: true; value: unknown } | { ok: false; response: Response }> {
+  const result = await readBoundedJsonBody(
+    request,
+    maxBytes,
+    contentTypeMessage,
+  );
+  return result.ok
+    ? result
+    : {
+        ok: false,
+        response: jsonResponse({ error: result.message }, result.status),
+      };
+}
+
+export function createReviewHandlers(
+  dependencies: ReviewHandlerDependencies,
+) {
+  async function handle(
+    role: "reviewer" | "programOfficer",
+    action: (user: AuthenticatedUser) => Promise<Response>,
+  ): Promise<Response> {
+    try {
+      const user =
+        role === "reviewer"
+          ? await dependencies.requireReviewer()
+          : await dependencies.requireProgramOfficer();
+      return await action(user);
+    } catch (error) {
+      return (
+        getErrorResponse(error) ??
+        jsonResponse({ error: "The review request could not be completed." }, 500)
+      );
+    }
+  }
+
+  function requireSameOrigin(request: Request): Response | null {
+    return isSameOriginRequest(request)
+      ? null
+      : jsonResponse({ error: "Invalid request origin." }, 403);
+  }
+
+  return {
+    listAssignments(): Promise<Response> {
+      return handle("reviewer", async (user) =>
+        jsonResponse({
+          assignments: await dependencies.service.listReviewerAssignments(
+            user.id,
+          ),
+        }),
+      );
+    },
+
+    getAssignment(
+      _request: Request,
+      context: ApplicationRouteContext,
+    ): Promise<Response> {
+      return handle("reviewer", async (user) => {
+        const { applicationId: rawId } = await context.params;
+        const applicationId = parseApplicationId(rawId);
+        const assignment = await dependencies.service.getReviewerAssignment(
+          applicationId,
+          user.id,
+        );
+        return assignment
+          ? jsonResponse({ assignment })
+          : jsonResponse({ error: "Assigned application not found." }, 404);
+      });
+    },
+
+    listCompletedReviews(): Promise<Response> {
+      return handle("reviewer", async (user) =>
+        jsonResponse({
+          reviews: await dependencies.service.listReviewerCompletedReviews(
+            user.id,
+          ),
+        }),
+      );
+    },
+
+    saveDraft(
+      request: Request,
+      context: ApplicationRouteContext,
+    ): Promise<Response> {
+      return handle("reviewer", async (user) => {
+        const originError = requireSameOrigin(request);
+        if (originError) {
+          return originError;
+        }
+        const { applicationId: rawId } = await context.params;
+        const applicationId = parseApplicationId(rawId);
+        const body = await readJson(
+          request,
+          REVIEW_BODY_MAX_BYTES,
+          "Send review details as JSON.",
+        );
+        if (!body.ok) {
+          return body.response;
+        }
+        const input = parseReviewDraftInput(body.value);
+        const review = await dependencies.service.saveDraft(
+          user.id,
+          applicationId,
+          input,
+        );
+        return jsonResponse({ review });
+      });
+    },
+
+    completeReview(
+      request: Request,
+      context: ApplicationRouteContext,
+    ): Promise<Response> {
+      return handle("reviewer", async (user) => {
+        const originError = requireSameOrigin(request);
+        if (originError) {
+          return originError;
+        }
+        const { applicationId: rawId } = await context.params;
+        const applicationId = parseApplicationId(rawId);
+        const body = await readJson(
+          request,
+          REVIEW_BODY_MAX_BYTES,
+          "Send review details as JSON.",
+        );
+        if (!body.ok) {
+          return body.response;
+        }
+        const input = parseReviewCompletionInput(body.value);
+        const review = await dependencies.service.completeReview(
+          user.id,
+          applicationId,
+          input,
+        );
+        return jsonResponse({ review });
+      });
+    },
+
+    declareConflict(
+      request: Request,
+      context: ApplicationRouteContext,
+    ): Promise<Response> {
+      return handle("reviewer", async (user) => {
+        const originError = requireSameOrigin(request);
+        if (originError) {
+          return originError;
+        }
+        const { applicationId: rawId } = await context.params;
+        const applicationId = parseApplicationId(rawId);
+        const body = await readJson(
+          request,
+          COI_BODY_MAX_BYTES,
+          "Send conflict details as JSON.",
+        );
+        if (!body.ok) {
+          return body.response;
+        }
+        const input = parseConflictDeclarationInput(body.value);
+        const result = await dependencies.service.declareConflict(
+          user.id,
+          applicationId,
+          input.reason,
+        );
+        return jsonResponse(result, 201);
+      });
+    },
+
+    listNotifications(): Promise<Response> {
+      return handle("programOfficer", async (user) =>
+        jsonResponse({
+          notifications:
+            await dependencies.service.listProgramOfficerNotifications(user.id),
+        }),
+      );
+    },
+
+    markNotificationRead(
+      request: Request,
+      context: NotificationRouteContext,
+    ): Promise<Response> {
+      return handle("programOfficer", async (user) => {
+        const originError = requireSameOrigin(request);
+        if (originError) {
+          return originError;
+        }
+        const { notificationId } = await context.params;
+        if (!isNotificationId(notificationId)) {
+          return badRequest("Enter a valid notification ID.", {
+            notificationId: "Enter a valid notification ID.",
+          });
+        }
+        const body = await readJson(
+          request,
+          SMALL_BODY_MAX_BYTES,
+          "Send notification state as JSON.",
+        );
+        if (!body.ok) {
+          return body.response;
+        }
+        if (
+          !isRecord(body.value) ||
+          Object.keys(body.value).length !== 1 ||
+          body.value.read !== true
+        ) {
+          return badRequest("Mark the notification as read.");
+        }
+        const notification =
+          await dependencies.service.markProgramOfficerNotificationRead(
+            notificationId,
+            user.id,
+          );
+        return notification
+          ? jsonResponse({ notification })
+          : jsonResponse({ error: "Notification not found." }, 404);
+      });
+    },
+  };
+}
