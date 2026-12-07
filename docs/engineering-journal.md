@@ -361,3 +361,39 @@ integration test passed. The only skipped test was the Neon due-date revision/ti
 probe because the `DUE_DATE_CHANGED` migration has not yet been applied. `npx tsc --noEmit` and
 `npm run lint` completed without errors, and `npm run build` succeeded. I have not applied the
 migration to Neon, and live due-date verification remains pending.
+
+## Requirement 5, Step 5: Program Officer assignment APIs
+
+I added these owner-scoped Program Officer API endpoints:
+
+- `GET` and `POST` `/api/applications/[applicationId]/assignments`
+- `PATCH` and `DELETE`
+  `/api/applications/[applicationId]/assignments/[assignmentEpisodeId]`
+
+A create request accepts `{ reviewerId, dueDate }` and returns `201 { assignment }`; listing returns
+`{ assignments }`;
+due-date updates accept `{ dueDate }` and return `{ assignment }`; removal returns the soft-removed
+`{ assignment }`. The existing assignment service remains responsible for authorization,
+ownership, eligibility, capacity, date validation, lifecycle restrictions, and transactional writes.
+
+I followed the established `server-only` handler-factory pattern and kept the App Router files as
+thin method exports. Each request requires the existing session-backed Program Officer role check;
+the actor ID comes only from the authenticated user. Handlers validate dynamic IDs and bodies using
+the assignment validation helpers, apply the existing same-origin check to mutations, bound JSON
+body reads, and return `private, no-store` responses. Authentication, validation, inaccessible
+records, domain conflicts, and unexpected errors map to safe `401`/`403`, `400`, `404`, `409`, and
+generic `500` responses respectively.
+
+The route-handler tests cover all four operations, role and authentication checks, actor derivation,
+owner-scoped 404 behavior, strict inputs, origin/content-type/body-size checks, success response
+shapes, and known service-error mappings. The focused assignment service and handler tests passed
+33 tests with 0 failures. I ran `npm test`; it reported 137 total, 136 passed, 0 failed, and 1
+skipped. The only skipped test was the Neon due-date revision/timeline rollback probe, pending
+application of the `DUE_DATE_CHANGED` migration. `npx tsc --noEmit` and `npm run lint` completed
+without errors, and `npm run build` succeeded.
+
+I made no schema or migration changes and did not apply the pending `DUE_DATE_CHANGED` migration.
+The Step 4 Neon removal rollback probe was previously verified; the due-date rollback probe remains
+pending that migration. The Program Officer assignment UI, live due-date verification, and live
+removal-concurrency verification remain pending, so R5 is not complete. Step 5 changes are
+uncommitted; I did not commit or push.

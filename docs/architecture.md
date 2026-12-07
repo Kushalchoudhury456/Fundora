@@ -20,13 +20,22 @@ in [decisions.md](decisions.md).
 
 ## Target request flow: assigning a reviewer
 
-R5's backend services now support assignment creation, due-date changes, and removal. Their API
-routes and management UI remain future work; the transaction-bound contract is:
+R5's backend services support assignment creation, due-date changes, and removal. Program Officer
+assignment APIs are now exposed through:
+
+- `GET` / `POST /api/applications/[applicationId]/assignments`
+- `PATCH` / `DELETE /api/applications/[applicationId]/assignments/[assignmentEpisodeId]`
+
+Creation accepts `{ reviewerId, dueDate }` and returns `201 { assignment }`; listing returns
+`{ assignments }`; due-date updates accept `{ dueDate }` and return `{ assignment }`; removal
+returns the soft-removed `{ assignment }`. The Program Officer management UI remains future work.
+The transaction-bound contract is:
 
 1. A signed-in Program Officer creates an assignment with an application, reviewer, and due date,
    requests a due-date change, or removes an active assignment episode.
-2. A server handler authenticates the session, checks the PO role, validates the request, and
-   derives the actor from the session rather than trusting client-supplied identity.
+2. The API handler authenticates the session, checks the PO role, validates the request, and derives
+   the actor from the session rather than trusting client-supplied identity. Mutations require the
+   existing same-origin check and bounded JSON parsing; responses are private and non-cacheable.
 3. In one Prisma interactive transaction, lock the application row first. On assignment creation,
    if it is `SUBMITTED`, call the transaction-bound `transitionApplicationStatusInTransaction`
    helper to move it to `ASSIGNED` and append `STATUS_CHANGED`; if it is already `ASSIGNED` or
@@ -62,7 +71,7 @@ check is not implemented in the schema; the partial unique index remains a custo
 | 2. Application CRUD, archive and restore | Owner-scoped APIs and pages, validation, database pagination, and transactional application timeline events are implemented. |
 | 3. Reviews, scores, completion and COI | Drafts, scoring, completion, COI, transactional timeline/notification writes, owner-scoped PO visibility, and reviewer access revocation are implemented. |
 | 4. Status lifecycle and three-review gate | Owner-scoped status API, centralized transition policy, application-row locking, decision metadata, timeline events, three-review gate, and Program Officer controls are implemented and tested. No migration was needed. |
-| 5. Assignments, capacity and due dates | Backend creation/listing, due-date update, and removal services enforce owner scope, active-episode rules, capacity, revision increments, soft removal, and transactional timeline events. The `DUE_DATE_CHANGED` migration is pending application; assignment API/UI and live Neon due-date/removal verification remain pending. |
+| 5. Assignments, capacity and due dates | Backend services and owner-scoped Program Officer APIs support creation/listing, due-date updates, and soft removal with transactional timeline events. The `DUE_DATE_CHANGED` migration is pending application; the Neon removal rollback probe passed, while due-date rollback/live due-date verification and live removal-concurrency verification remain pending. The Program Officer assignment UI is not implemented. |
 | 6. Server-side search, filters, sorting and pagination | Some supporting indexes exist; query and UI behavior are not implemented. |
 | 7. Bulk assignment and CSV export | Supporting round, assignment and review models exist; bulk operation and export are not implemented. |
 | 8. Dashboard analytics | Data fields support planned metrics; aggregation and dashboard UI are not implemented. |
