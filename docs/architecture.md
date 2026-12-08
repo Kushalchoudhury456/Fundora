@@ -72,7 +72,7 @@ check is not implemented in the schema; the partial unique index remains a custo
 | 2. Application CRUD, archive and restore | Owner-scoped APIs and pages, validation, database pagination, and transactional application timeline events are implemented. |
 | 3. Reviews, scores, completion and COI | Drafts, scoring, completion, COI, transactional timeline/notification writes, owner-scoped PO visibility, and reviewer access revocation are implemented. |
 | 4. Status lifecycle and three-review gate | Owner-scoped status API, centralized transition policy, application-row locking, decision metadata, timeline events, three-review gate, and Program Officer controls are implemented and tested. No migration was needed. |
-| 5. Assignments, capacity and due dates | Backend services and owner-scoped Program Officer APIs support creation/listing, due-date updates, and soft removal with transactional timeline events. The `DUE_DATE_CHANGED` migration is pending application; the Neon removal rollback probe passed, while due-date rollback/live due-date verification and live removal-concurrency verification remain pending. The Program Officer assignment UI is not implemented. |
+| 5. Assignments, capacity and due dates | Backend services, owner-scoped Program Officer APIs, and the Program Officer assignment UI on the application detail page support creation/listing, due-date updates, and soft removal with transactional timeline events. The `DUE_DATE_CHANGED` migration is applied on the development Neon branch, and due-date update and persistence were verified in the browser. Live removal-concurrency verification passed on the disposable branch on December 8, 2026 (1 test, 1 passed, 0 failed, 0 skipped); that branch still needs to be deleted. |
 | 6. Server-side search, filters, sorting and pagination | Some supporting indexes exist; query and UI behavior are not implemented. |
 | 7. Bulk assignment and CSV export | Supporting round, assignment and review models exist; bulk operation and export are not implemented. |
 | 8. Dashboard analytics | Data fields support planned metrics; aggregation and dashboard UI are not implemented. |
@@ -107,6 +107,6 @@ graph is enforced by the shared server-side lifecycle service. The R5 UI uses th
 owner-scoped assignment APIs; active reviewer options and advisory capacity counts are loaded on
 the authenticated server-rendered application detail page because no reviewer-directory API or
 service exists. Reviewer due dates were already displayed in reviewer assignment list and detail
-views. The `DUE_DATE_CHANGED` migration has not been applied to Neon, and live Neon due-date and
-removal-concurrency verification remain pending. R5 is incomplete; Requirements 6–10 remain
-incomplete as well.
+views. The `DUE_DATE_CHANGED` migration is applied on the development Neon branch, and live due-date
+update and persistence were verified in the browser.
+Live removal-concurrency verification was completed on December 8, 2026 by the opt-in test on the disposable `fundora-r5-concurrency-test` Neon branch (1 passed, 0 failed, 0 skipped); the test and its package script are uncommitted. The R5 diagnostic commit `54af042` is pushed and all five R5 commits are on `origin/master`. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch still needs to be deleted. R5 stays in progress until final review, the commit and push, and confirmed deletion of the temporary branch; Requirements 6–10 remain incomplete.
