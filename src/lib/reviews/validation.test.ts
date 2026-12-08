@@ -1,13 +1,175 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  ASSIGNMENT_SORT_DIRECTIONS,
+  ASSIGNMENT_SORT_FIELDS,
+  DEFAULT_ASSIGNMENT_SORT_DIRECTIONS,
   isNotificationId,
   isReviewApplicationId,
   parseConflictDeclarationInput,
   parseReviewCompletionInput,
   parseReviewDraftInput,
+  parseReviewerAssignmentListQuery,
   ReviewInputValidationError,
 } from "./validation";
+import {
+  buildReviewerAssignmentOrderBy,
+  buildReviewerAssignmentWhere,
+} from "./assignment-list-query";
+
+const roundId = "00000000-0000-4000-8000-000000000040";
+const sessionReviewerId = "00000000-0000-4000-8000-000000000010";
+
+test("reviewer assignment list query defaults to due date ascending, page 1, size 25", () => {
+  assert.deepEqual(parseReviewerAssignmentListQuery(new URLSearchParams()), {
+    page: 1,
+    pageSize: 25,
+    search: "",
+    fundingRoundId: undefined,
+    status: undefined,
+    sort: "dueDate",
+    direction: "asc",
+  });
+  assert.deepEqual(
+    buildReviewerAssignmentOrderBy(
+      parseReviewerAssignmentListQuery(new URLSearchParams()),
+    ),
+    [{ dueDate: "asc" }, { assignedAt: "desc" }, { id: "asc" }],
+  );
+});
+
+test("accepts every allowlisted assignment sort field and direction", () => {
+  for (const sort of ASSIGNMENT_SORT_FIELDS) {
+    for (const direction of ASSIGNMENT_SORT_DIRECTIONS) {
+      const query = parseReviewerAssignmentListQuery(
+        new URLSearchParams({ sort, direction }),
+      );
+      assert.equal(query.sort, sort);
+      assert.equal(query.direction, direction);
+      const orderBy = buildReviewerAssignmentOrderBy(query);
+      assert.deepEqual(orderBy[orderBy.length - 1], { id: "asc" });
+    }
+    assert.equal(
+      parseReviewerAssignmentListQuery(new URLSearchParams({ sort })).direction,
+      DEFAULT_ASSIGNMENT_SORT_DIRECTIONS[sort],
+    );
+  }
+  assert.deepEqual(
+    buildReviewerAssignmentOrderBy({ sort: "organizationName", direction: "desc" }),
+    [{ application: { organizationName: "desc" } }, { id: "asc" }],
+  );
+  assert.deepEqual(
+    buildReviewerAssignmentOrderBy({ sort: "status", direction: "asc" }),
+    [{ application: { status: "asc" } }, { id: "asc" }],
+  );
+});
+
+test("rejects invalid, repeated, unsupported, and reviewer-identity assignment list parameters", () => {
+  for (const query of [
+    "sort=id",
+    "sort=owner.email",
+    "sort=",
+    "direction=up",
+    "direction=ASC",
+    "sort=dueDate&sort=status",
+    "direction=asc&direction=desc",
+    "search=a&search=b",
+    "status=SUBMITTED",
+    "status=DECIDED",
+    "status=under_review",
+    "fundingRoundId=not-a-uuid",
+    "status=&status=",
+    "fundingRoundId=&fundingRoundId=",
+    "page=0",
+    "pageSize=101",
+    "pageSize=0",
+    "view=archived",
+    `reviewerId=${sessionReviewerId}`,
+    "unknown=1",
+  ]) {
+    assert.throws(
+      () => parseReviewerAssignmentListQuery(new URLSearchParams(query)),
+      ReviewInputValidationError,
+      query,
+    );
+  }
+  assert.throws(
+    () =>
+      parseReviewerAssignmentListQuery(
+        new URLSearchParams({ search: "x".repeat(101) }),
+      ),
+    ReviewInputValidationError,
+  );
+});
+
+test("treats empty fundingRoundId and status from the GET form as omitted filters", () => {
+  for (const query of [
+    "fundingRoundId=",
+    "status=",
+    "fundingRoundId=&status=",
+  ]) {
+    const parsed = parseReviewerAssignmentListQuery(new URLSearchParams(query));
+    assert.equal(parsed.fundingRoundId, undefined, query);
+    assert.equal(parsed.status, undefined, query);
+  }
+
+  const parsed = parseReviewerAssignmentListQuery(
+    new URLSearchParams(
+      "search=green&fundingRoundId=&status=&sort=organizationName&direction=desc&page=2&pageSize=10",
+    ),
+  );
+  assert.deepEqual(parsed, {
+    page: 2,
+    pageSize: 10,
+    search: "green",
+    fundingRoundId: undefined,
+    status: undefined,
+    sort: "organizationName",
+    direction: "desc",
+  });
+  assert.deepEqual(buildReviewerAssignmentWhere(sessionReviewerId, parsed), {
+    reviewerId: sessionReviewerId,
+    removedAt: null,
+    completedAt: null,
+    application: {
+      status: { in: ["ASSIGNED", "UNDER_REVIEW"] },
+      conflictDeclarations: { none: { reviewerId: sessionReviewerId } },
+      organizationName: { contains: "green", mode: "insensitive" },
+    },
+  });
+});
+
+test("assignment list where clause always scopes to the session reviewer and keeps eligibility rules", () => {
+  const where = buildReviewerAssignmentWhere(sessionReviewerId, {
+    search: "green",
+    fundingRoundId: roundId,
+    status: "UNDER_REVIEW",
+  });
+
+  assert.deepEqual(where, {
+    reviewerId: sessionReviewerId,
+    removedAt: null,
+    completedAt: null,
+    application: {
+      status: "UNDER_REVIEW",
+      conflictDeclarations: { none: { reviewerId: sessionReviewerId } },
+      fundingRoundId: roundId,
+      organizationName: { contains: "green", mode: "insensitive" },
+    },
+  });
+  assert.deepEqual(
+    buildReviewerAssignmentWhere(sessionReviewerId, { search: "" }),
+    {
+      reviewerId: sessionReviewerId,
+      removedAt: null,
+      completedAt: null,
+      application: {
+        status: { in: ["ASSIGNED", "UNDER_REVIEW"] },
+        conflictDeclarations: { none: { reviewerId: sessionReviewerId } },
+      },
+    },
+  );
+});
 
 test("accepts incomplete drafts and normalizes blank comments", () => {
   assert.deepEqual(

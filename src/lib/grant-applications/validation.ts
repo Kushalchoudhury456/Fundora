@@ -24,7 +24,28 @@ const LIST_QUERY_FIELDS = new Set([
   "fundingRoundId",
   "status",
   "view",
+  "sort",
+  "direction",
 ]);
+export const APPLICATION_SORT_FIELDS = [
+  "createdAt",
+  "submissionDate",
+  "amountRequested",
+  "organizationName",
+  "status",
+] as const;
+export const SORT_DIRECTIONS = ["asc", "desc"] as const;
+export type ApplicationSortField = (typeof APPLICATION_SORT_FIELDS)[number];
+export type SortDirection = (typeof SORT_DIRECTIONS)[number];
+export const DEFAULT_APPLICATION_SORT: ApplicationSortField = "createdAt";
+// Used when `sort` is chosen without `direction`; createdAt keeps the original newest-first order.
+export const DEFAULT_SORT_DIRECTIONS: Record<ApplicationSortField, SortDirection> = {
+  createdAt: "desc",
+  submissionDate: "desc",
+  amountRequested: "desc",
+  organizationName: "asc",
+  status: "asc",
+};
 
 export type ApplicationField =
   (typeof APPLICATION_FIELDS)[number];
@@ -54,6 +75,8 @@ export type ApplicationListQuery = {
   fundingRoundId?: string;
   status?: ApplicationStatus;
   view: "active" | "archived";
+  sort: ApplicationSortField;
+  direction: SortDirection;
 };
 
 export class InputValidationError extends Error {
@@ -243,7 +266,7 @@ export function parseApplicationStatusTransition(
   };
 }
 
-function parseInteger(
+export function parseInteger(
   raw: string | null,
   fallback: number,
   field: string,
@@ -321,12 +344,31 @@ export function parseApplicationListQuery(
     errors.view = "Select active or archived applications.";
   }
 
+  const rawSort = searchParams.get("sort");
+  const sort =
+    rawSort === null
+      ? DEFAULT_APPLICATION_SORT
+      : APPLICATION_SORT_FIELDS.find((candidate) => candidate === rawSort);
+  if (!sort) {
+    errors.sort = "Select a valid sort field.";
+  }
+
+  const rawDirection = searchParams.get("direction");
+  const direction =
+    rawDirection === null
+      ? undefined
+      : SORT_DIRECTIONS.find((candidate) => candidate === rawDirection);
+  if (rawDirection !== null && !direction) {
+    errors.direction = "Select ascending or descending order.";
+  }
+
   if (Object.keys(errors).length > 0) {
     throw new InputValidationError(errors);
   }
 
   const view: ApplicationListQuery["view"] =
     rawView === "archived" ? "archived" : "active";
+  const resolvedSort = sort as ApplicationSortField;
 
   return {
     page,
@@ -335,6 +377,8 @@ export function parseApplicationListQuery(
     fundingRoundId,
     status,
     view,
+    sort: resolvedSort,
+    direction: direction ?? DEFAULT_SORT_DIRECTIONS[resolvedSort],
   };
 }
 

@@ -5,6 +5,7 @@ import { DashboardShell } from "@/app/_components/dashboard-shell";
 import { ReviewerAssignmentList } from "@/app/_components/reviewer-assignment-list";
 import { requirePageRole } from "@/lib/auth/page-auth";
 import { reviewService } from "@/lib/reviews/runtime";
+import { parseReviewerAssignmentListQuery } from "@/lib/reviews/validation";
 
 export default function ReviewerPage() {
   return (
@@ -22,7 +23,11 @@ export default function ReviewerPage() {
 
 async function ReviewerDashboard() {
   const user = await requirePageRole(UserRole.REVIEWER);
-  const assignments = await reviewService.listReviewerAssignments(user.id);
+  const { assignments } = await reviewService.listReviewerAssignments(
+    user.id,
+    // The dashboard keeps its previous behaviour: soonest-due first, up to 100 rows.
+    parseReviewerAssignmentListQuery(new URLSearchParams({ pageSize: "100" })),
+  );
 
   return (
     <DashboardShell activeItem="overview" user={user}>

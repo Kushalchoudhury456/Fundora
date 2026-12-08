@@ -12,6 +12,7 @@ import type {
   GrantApplicationRecord,
   GrantApplicationSummary,
 } from "./service";
+import { buildApplicationOrderBy } from "./list-order";
 import type {
   ApplicationListQuery,
   ApplicationPatch,
@@ -254,7 +255,7 @@ export const applicationRepository: ApplicationRepository = {
     const [applications, total] = await prisma.$transaction([
       prisma.grantApplication.findMany({
         where,
-        orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+        orderBy: buildApplicationOrderBy(query),
         skip: (query.page - 1) * query.pageSize,
         take: query.pageSize,
         select: applicationSelect,

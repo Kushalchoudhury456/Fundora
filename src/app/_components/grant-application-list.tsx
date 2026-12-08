@@ -7,6 +7,11 @@ import type {
 } from "@/lib/grant-applications/service";
 import type { ApplicationListQuery } from "@/lib/grant-applications/validation";
 import {
+  APPLICATION_SORT_FIELDS,
+  type ApplicationSortField,
+  type SortDirection,
+} from "@/lib/grant-applications/validation";
+import {
   formatApplicationAmount,
   formatApplicationDate,
 } from "./grant-application-format";
@@ -16,6 +21,19 @@ type GrantApplicationListProps = {
   fundingRounds: FundingRoundOption[];
   query: ApplicationListQuery;
   filterError?: string;
+};
+
+const sortLabels: Record<ApplicationSortField, string> = {
+  createdAt: "Date created",
+  submissionDate: "Submission date",
+  amountRequested: "Amount requested",
+  organizationName: "Organization",
+  status: "Status",
+};
+
+const directionLabels: Record<SortDirection, string> = {
+  asc: "Ascending",
+  desc: "Descending",
 };
 
 const statusLabels: Record<ApplicationStatus, string> = {
@@ -34,6 +52,8 @@ function listHref(
   params.set("view", view);
   params.set("page", String(page));
   params.set("pageSize", String(query.pageSize));
+  params.set("sort", query.sort);
+  params.set("direction", query.direction);
   if (query.search) {
     params.set("search", query.search);
   }
@@ -176,7 +196,7 @@ export function GrantApplicationList({
 
       <form
         action="/program-officer/applications"
-        className="surface-card grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-[minmax(14rem,2fr)_minmax(12rem,1fr)_minmax(11rem,1fr)_auto_auto]"
+        className="surface-card grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3"
         method="get"
       >
         <input name="view" type="hidden" value={query.view} />
@@ -227,6 +247,40 @@ export function GrantApplicationList({
             {Object.values(ApplicationStatus).map((status) => (
               <option key={status} value={status}>
                 {statusLabels[status]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1.5 block text-xs font-semibold text-muted" htmlFor="sort-field">
+            Sort by
+          </label>
+          <select
+            className="w-full rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-brand-primary focus:ring-4 focus:ring-brand-primary/10"
+            defaultValue={query.sort}
+            id="sort-field"
+            name="sort"
+          >
+            {APPLICATION_SORT_FIELDS.map((field) => (
+              <option key={field} value={field}>
+                {sortLabels[field]}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="mb-1.5 block text-xs font-semibold text-muted" htmlFor="sort-direction">
+            Order
+          </label>
+          <select
+            className="w-full rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-brand-primary focus:ring-4 focus:ring-brand-primary/10"
+            defaultValue={query.direction}
+            id="sort-direction"
+            name="direction"
+          >
+            {Object.entries(directionLabels).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
               </option>
             ))}
           </select>

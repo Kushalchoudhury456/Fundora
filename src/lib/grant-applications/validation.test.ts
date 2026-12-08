@@ -5,12 +5,16 @@ import {
   DecisionOutcome,
 } from "@/generated/prisma/enums";
 import {
+  APPLICATION_SORT_FIELDS,
+  DEFAULT_SORT_DIRECTIONS,
   InputValidationError,
+  SORT_DIRECTIONS,
   parseApplicationListQuery,
   parseApplicationPatch,
   parseApplicationStatusTransition,
   parseCreateApplicationInput,
 } from "./validation";
+import { buildApplicationOrderBy } from "./list-order";
 
 const validInput = {
   organizationName: "  Green   Future Foundation ",
@@ -174,6 +178,8 @@ test("defaults list filters and parses bounded pagination and valid filters", ()
       fundingRoundId: undefined,
       status: undefined,
       view: "active",
+      sort: "createdAt",
+      direction: "desc",
     },
   );
 
@@ -195,8 +201,69 @@ test("defaults list filters and parses bounded pagination and valid filters", ()
       fundingRoundId: validInput.fundingRoundId,
       status: ApplicationStatus.UNDER_REVIEW,
       view: "archived",
+      sort: "createdAt",
+      direction: "desc",
     },
   );
+});
+
+test("accepts every allowlisted sort field in both directions", () => {
+  for (const sort of APPLICATION_SORT_FIELDS) {
+    for (const direction of SORT_DIRECTIONS) {
+      const query = parseApplicationListQuery(
+        new URLSearchParams({ sort, direction }),
+      );
+      assert.equal(query.sort, sort);
+      assert.equal(query.direction, direction);
+    }
+    assert.equal(
+      parseApplicationListQuery(new URLSearchParams({ sort })).direction,
+      DEFAULT_SORT_DIRECTIONS[sort],
+    );
+  }
+  assert.equal(
+    parseApplicationListQuery(new URLSearchParams({ direction: "asc" })).sort,
+    "createdAt",
+  );
+});
+
+test("rejects invalid, repeated, and non-allowlisted sort parameters", () => {
+  const invalidQueries = [
+    "sort=contactEmail",
+    "sort=id",
+    "sort=owner.email",
+    "sort=CREATEDAT",
+    "sort=",
+    "sort[]=createdAt",
+    "direction=up",
+    "direction=ASC",
+    "direction=",
+    "sort=status&sort=createdAt",
+    "direction=asc&direction=desc",
+  ];
+
+  for (const query of invalidQueries) {
+    assert.throws(
+      () => parseApplicationListQuery(new URLSearchParams(query)),
+      InputValidationError,
+      query,
+    );
+  }
+});
+
+test("builds a database ordering from the allowlist with an id tie-breaker", () => {
+  assert.deepEqual(
+    buildApplicationOrderBy(parseApplicationListQuery(new URLSearchParams())),
+    [{ createdAt: "desc" }, { id: "asc" }],
+  );
+  for (const sort of APPLICATION_SORT_FIELDS) {
+    for (const direction of SORT_DIRECTIONS) {
+      assert.deepEqual(buildApplicationOrderBy({ sort, direction }), [
+        { [sort]: direction },
+        { id: "asc" },
+      ]);
+    }
+  }
 });
 
 test("rejects malformed, duplicate, excessive, and unsupported list filters", () => {

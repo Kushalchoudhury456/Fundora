@@ -43,6 +43,8 @@ function application(
     amountRequested?: string;
     organizationName?: string;
     status?: ApplicationStatus;
+    createdAt?: string;
+    submissionDate?: string;
   } = {},
 ): { ownerId: string; record: GrantApplicationRecord } {
   const ownerId = options.ownerId ?? actorId;
@@ -53,12 +55,12 @@ function application(
       organizationName: options.organizationName ?? "Green Future Foundation",
       contactEmail: "grants@green.example",
       amountRequested: options.amountRequested ?? "125000.40",
-      submissionDate: "2026-12-01",
+      submissionDate: options.submissionDate ?? "2026-12-01",
       fundingRoundId: fundingRound.id,
       fundingRound,
       status: options.status ?? ApplicationStatus.SUBMITTED,
       archivedAt: options.archivedAt ?? null,
-      createdAt: "2026-12-01T10:00:00.000Z",
+      createdAt: options.createdAt ?? "2026-12-01T10:00:00.000Z",
       updatedAt: "2026-12-01T10:00:00.000Z",
       decisionOutcome: null,
       decidedAt: null,
@@ -129,11 +131,28 @@ function createMemoryRepository(
             stored.record.organizationName.toLowerCase().includes(search) ||
             stored.record.contactEmail.toLowerCase().includes(search),
         )
-        .sort(
-          (left, right) =>
-            right.record.createdAt.localeCompare(left.record.createdAt) ||
-            left.record.id.localeCompare(right.record.id),
-        );
+        .sort((left, right) => {
+          const statusOrder = Object.values(ApplicationStatus);
+          const compare = (a: GrantApplicationRecord, b: GrantApplicationRecord) => {
+            switch (query.sort) {
+              case "amountRequested":
+                return Number(a.amountRequested) - Number(b.amountRequested);
+              case "status":
+                return statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status);
+              case "organizationName":
+                return a.organizationName.localeCompare(b.organizationName);
+              case "submissionDate":
+                return a.submissionDate.localeCompare(b.submissionDate);
+              case "createdAt":
+                return a.createdAt.localeCompare(b.createdAt);
+            }
+          };
+          const primary = compare(left.record, right.record);
+          return (
+            (query.direction === "asc" ? primary : -primary) ||
+            left.record.id.localeCompare(right.record.id)
+          );
+        });
       const start = (query.page - 1) * query.pageSize;
       return {
         applications: matching
@@ -325,6 +344,8 @@ const activeQuery: ApplicationListQuery = {
   pageSize: 25,
   search: "",
   view: "active",
+  sort: "createdAt",
+  direction: "desc",
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -770,6 +791,93 @@ test("active and archived lists remain separate and pagination is applied to res
   });
   assert.equal(archived.pagination.total, 1);
   assert.equal(archived.applications[0].organizationName, "Archived Green Network");
+});
+
+test("sorting orders every allowlisted field in both directions with an id tie-breaker", async () => {
+  const idOf = (n: number) => `00000000-0000-4000-8000-0000000001${n}0`;
+  const records = [
+    application({
+      id: idOf(1),
+      organizationName: "Beta",
+      amountRequested: "300.00",
+      submissionDate: "2026-12-03",
+      createdAt: "2026-12-01T10:00:00.000Z",
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+    application({
+      id: idOf(2),
+      organizationName: "Alpha",
+      amountRequested: "100.00",
+      submissionDate: "2026-12-01",
+      createdAt: "2026-12-03T10:00:00.000Z",
+      status: ApplicationStatus.SUBMITTED,
+    }),
+    application({
+      id: idOf(3),
+      organizationName: "Gamma",
+      amountRequested: "200.00",
+      submissionDate: "2026-12-02",
+      createdAt: "2026-12-02T10:00:00.000Z",
+      status: ApplicationStatus.DECIDED,
+    }),
+  ];
+  const service = createApplicationService(
+    createMemoryRepository(records).repository,
+  );
+  const ids = async (query: Partial<ApplicationListQuery>) =>
+    (
+      await service.listApplications(actorId, { ...activeQuery, ...query })
+    ).applications.map((entry) => entry.id);
+
+  assert.deepEqual(await ids({}), [idOf(2), idOf(3), idOf(1)]);
+  const cases: Array<[ApplicationListQuery["sort"], string[]]> = [
+    ["createdAt", [idOf(1), idOf(3), idOf(2)]],
+    ["submissionDate", [idOf(2), idOf(3), idOf(1)]],
+    ["amountRequested", [idOf(2), idOf(3), idOf(1)]],
+    ["organizationName", [idOf(2), idOf(1), idOf(3)]],
+    ["status", [idOf(2), idOf(1), idOf(3)]],
+  ];
+  for (const [sort, ascending] of cases) {
+    assert.deepEqual(await ids({ sort, direction: "asc" }), ascending, sort);
+    assert.deepEqual(
+      await ids({ sort, direction: "desc" }),
+      [...ascending].reverse(),
+      sort,
+    );
+  }
+});
+
+test("sorting breaks ties by id, combines with filters, and stays stable across pages", async () => {
+  const idOf = (n: number) => `00000000-0000-4000-8000-0000000002${n}0`;
+  const records = [
+    application({ id: idOf(3), organizationName: "Green C", amountRequested: "50.00" }),
+    application({ id: idOf(1), organizationName: "Green A", amountRequested: "50.00" }),
+    application({ id: idOf(2), organizationName: "Green B", amountRequested: "50.00" }),
+    application({
+      id: idOf(4),
+      organizationName: "Other",
+      amountRequested: "10.00",
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+  ];
+  const service = createApplicationService(
+    createMemoryRepository(records).repository,
+  );
+  const query = {
+    ...activeQuery,
+    search: "green",
+    status: ApplicationStatus.SUBMITTED,
+    sort: "amountRequested" as const,
+    direction: "desc" as const,
+    pageSize: 2,
+  };
+
+  const first = await service.listApplications(actorId, query);
+  const second = await service.listApplications(actorId, { ...query, page: 2 });
+
+  assert.equal(first.pagination.total, 3);
+  assert.deepEqual(first.applications.map((entry) => entry.id), [idOf(1), idOf(2)]);
+  assert.deepEqual(second.applications.map((entry) => entry.id), [idOf(3)]);
 });
 
 test(

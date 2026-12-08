@@ -21,14 +21,17 @@ import {
   parseConflictDeclarationInput,
   parseReviewCompletionInput,
   parseReviewDraftInput,
+  parseReviewerAssignmentListQuery,
   ReviewInputValidationError,
 } from "./validation";
+import type { ReviewerAssignmentListQuery } from "./validation";
 import type {
   CompletedReviewForOwner,
   CompletedReviewForReviewer,
   ProgramOfficerNotification,
   ReviewRecord,
   ReviewerAssignment,
+  ReviewerAssignmentPage,
 } from "./service";
 
 const REVIEW_BODY_MAX_BYTES = 24 * 1024;
@@ -37,7 +40,10 @@ const SMALL_BODY_MAX_BYTES = 1024;
 const PRIVATE_HEADERS = { "Cache-Control": "private, no-store" };
 
 export type ReviewHandlerService = {
-  listReviewerAssignments: (reviewerId: string) => Promise<ReviewerAssignment[]>;
+  listReviewerAssignments: (
+    reviewerId: string,
+    query: ReviewerAssignmentListQuery,
+  ) => Promise<ReviewerAssignmentPage>;
   getReviewerAssignment: (
     applicationId: string,
     reviewerId: string,
@@ -190,14 +196,23 @@ export function createReviewHandlers(
   }
 
   return {
-    listAssignments(): Promise<Response> {
-      return handle("reviewer", async (user) =>
-        jsonResponse({
-          assignments: await dependencies.service.listReviewerAssignments(
-            user.id,
-          ),
-        }),
-      );
+    listAssignments(request: Request): Promise<Response> {
+      return handle("reviewer", async (user) => {
+        const query = parseReviewerAssignmentListQuery(
+          new URL(request.url).searchParams,
+        );
+        const { assignments, total } =
+          await dependencies.service.listReviewerAssignments(user.id, query);
+        return jsonResponse({
+          assignments,
+          pagination: {
+            page: query.page,
+            pageSize: query.pageSize,
+            total,
+            totalPages: Math.max(1, Math.ceil(total / query.pageSize)),
+          },
+        });
+      });
     },
 
     getAssignment(

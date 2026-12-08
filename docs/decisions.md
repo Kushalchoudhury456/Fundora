@@ -435,6 +435,26 @@ validation results are recorded in the engineering journal. Assignment managemen
   the same transaction client used to create the assignment. It must not expose a standalone
   `SUBMITTED → ASSIGNED` status endpoint. The current COI path locks the reviewer only.
 
+## Decision 19 — DEC-019 — Allowlisted, deterministic list sorting
+
+- **Status:** Accepted; implemented for the Program Officer application list and the Reviewer active assignment list (R6); PostgreSQL integration tests passed for both
+- **Requirement / problem:** R6 needs server-side sorting without letting clients choose Prisma
+  fields or query shapes.
+- **Chose:** Validate `sort` against an allowlist and `direction` against `asc`/`desc`. Program
+  Officer list: `createdAt`, `submissionDate`, `amountRequested`, `organizationName`, `status`,
+  mapped through `buildApplicationOrderBy` to `[{ <field>: direction }, { id: "asc" }]`; default
+  `createdAt` descending. Reviewer list: `dueDate`, `assignedAt`, `organizationName`, `status`,
+  mapped through `buildReviewerAssignmentOrderBy`, which always ends with `{ id: "asc" }`; default
+  `dueDate` ascending. When only `sort` is supplied, each field uses its own default direction.
+  Invalid, empty (except empty filter values from the Reviewer form, which mean "no filter") or
+  repeated values are rejected like other list parameters.
+- **Why:** The `id` tie-breaker makes page boundaries stable when sort values repeat, and an
+  allowlist keeps arbitrary field names out of the query.
+- **Rejected:** Passing client field names to Prisma, and sorting in JavaScript, which would break
+  with pagination.
+- **Implications:** `status` sorts by PostgreSQL enum declaration order, not alphabetically, and
+  `organizationName` follows the database collation. This applies to both lists.
+
 ## Decision status register
 
 The original five numbered prompts above are retained. The concrete decisions are recorded below;
@@ -460,6 +480,7 @@ Statuses distinguish approval from implementation and verification.
 | DEC-016 | Server-side RBAC and record-level authorization | Accepted |
 | DEC-017 | Narrow in-app notifications for COI | Accepted; implemented and migration applied |
 | DEC-018 | Application-before-reviewer lock ordering | Accepted; R5 transaction contract |
+| DEC-019 | Allowlisted, deterministic list sorting | Accepted; implemented for the PO and Reviewer lists; unit-tested; PostgreSQL integration tests passed for both |
 
 Assignment management and Requirements 5–10 are still future work. No decision has actually been
 reversed yet; the assignment's genuine-reversal requirement remains outstanding.

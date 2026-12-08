@@ -268,12 +268,15 @@ test("lists with server-validated filters and rejects invalid pagination", async
   const { handlers, calls } = makeHandlers();
   const response = await handlers.list(
     request(
-      "/api/applications?page=2&pageSize=10&view=archived&search=green&status=SUBMITTED",
+      "/api/applications?page=2&pageSize=10&view=archived&search=green&status=SUBMITTED&sort=amountRequested&direction=asc",
       "GET",
     ),
   );
   const invalid = await handlers.list(
     request("/api/applications?page=0&pageSize=1000", "GET"),
+  );
+  const invalidSort = await handlers.list(
+    request("/api/applications?sort=ownerId&direction=sideways", "GET"),
   );
 
   assert.equal(response.status, 200);
@@ -285,8 +288,11 @@ test("lists with server-validated filters and rejects invalid pagination", async
     fundingRoundId: undefined,
     status: ApplicationStatus.SUBMITTED,
     view: "archived",
+    sort: "amountRequested",
+    direction: "asc",
   });
   assert.equal(invalid.status, 400);
+  assert.equal(invalidSort.status, 400);
 });
 
 test("returns 404 for inaccessible applications and rejects malformed IDs", async () => {

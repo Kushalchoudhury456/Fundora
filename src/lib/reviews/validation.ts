@@ -1,4 +1,8 @@
-import { isApplicationId } from "@/lib/grant-applications/validation";
+import { ApplicationStatus } from "@/generated/prisma/enums";
+import {
+  isApplicationId,
+  parseInteger,
+} from "@/lib/grant-applications/validation";
 
 const SCORE_FIELDS = [
   "impactScore",
@@ -166,6 +170,120 @@ export function parseConflictDeclarationInput(
     });
   }
   return { reason };
+}
+
+const ASSIGNMENT_LIST_QUERY_FIELDS = new Set([
+  "page",
+  "pageSize",
+  "search",
+  "fundingRoundId",
+  "status",
+  "sort",
+  "direction",
+]);
+export const ASSIGNMENT_SORT_FIELDS = [
+  "dueDate",
+  "assignedAt",
+  "organizationName",
+  "status",
+] as const;
+export const ASSIGNMENT_SORT_DIRECTIONS = ["asc", "desc"] as const;
+// Only statuses an active assignment can have; the list never shows other applications.
+export const ASSIGNMENT_STATUS_FILTERS = [
+  ApplicationStatus.ASSIGNED,
+  ApplicationStatus.UNDER_REVIEW,
+] as const;
+export type AssignmentSortField = (typeof ASSIGNMENT_SORT_FIELDS)[number];
+export type AssignmentSortDirection = (typeof ASSIGNMENT_SORT_DIRECTIONS)[number];
+export type AssignmentStatusFilter = (typeof ASSIGNMENT_STATUS_FILTERS)[number];
+// Default order matches the pre-R6 list: soonest due date first.
+export const DEFAULT_ASSIGNMENT_SORT_DIRECTIONS: Record<
+  AssignmentSortField,
+  AssignmentSortDirection
+> = {
+  dueDate: "asc",
+  assignedAt: "desc",
+  organizationName: "asc",
+  status: "asc",
+};
+
+// The reviewer is never part of the query; it always comes from the session.
+export type ReviewerAssignmentListQuery = {
+  page: number;
+  pageSize: number;
+  search: string;
+  fundingRoundId?: string;
+  status?: AssignmentStatusFilter;
+  sort: AssignmentSortField;
+  direction: AssignmentSortDirection;
+};
+
+export function parseReviewerAssignmentListQuery(
+  searchParams: URLSearchParams,
+): ReviewerAssignmentListQuery {
+  const errors: Record<string, string> = {};
+  for (const key of searchParams.keys()) {
+    if (!ASSIGNMENT_LIST_QUERY_FIELDS.has(key)) {
+      errors[key] = "This query parameter is not supported.";
+    }
+    if (searchParams.getAll(key).length > 1) {
+      errors[key] = "Provide this query parameter only once.";
+    }
+  }
+
+  const page = parseInteger(searchParams.get("page"), 1, "page", 1, 1_000_000, errors);
+  const pageSize = parseInteger(searchParams.get("pageSize"), 25, "pageSize", 1, 100, errors);
+  const search = (searchParams.get("search") ?? "").trim();
+  if (search.length > 100) {
+    errors.search = "Search must be 100 characters or fewer.";
+  }
+
+  // The GET form submits an empty value for "All"; that means no filter.
+  const fundingRoundId = searchParams.get("fundingRoundId") || undefined;
+  if (fundingRoundId !== undefined && !isApplicationId(fundingRoundId)) {
+    errors.fundingRoundId = "Select a valid funding round.";
+  }
+
+  const rawStatus = searchParams.get("status");
+  const status =
+    rawStatus === null || rawStatus === ""
+      ? undefined
+      : ASSIGNMENT_STATUS_FILTERS.find((candidate) => candidate === rawStatus);
+  if (rawStatus !== null && rawStatus !== "" && !status) {
+    errors.status = "Select a valid application status.";
+  }
+
+  const rawSort = searchParams.get("sort");
+  const sort =
+    rawSort === null
+      ? ("dueDate" as const)
+      : ASSIGNMENT_SORT_FIELDS.find((candidate) => candidate === rawSort);
+  if (!sort) {
+    errors.sort = "Select a valid sort field.";
+  }
+
+  const rawDirection = searchParams.get("direction");
+  const direction =
+    rawDirection === null
+      ? undefined
+      : ASSIGNMENT_SORT_DIRECTIONS.find((candidate) => candidate === rawDirection);
+  if (rawDirection !== null && !direction) {
+    errors.direction = "Select ascending or descending order.";
+  }
+
+  if (Object.keys(errors).length > 0 || !sort) {
+    throw new ReviewInputValidationError(errors);
+  }
+
+  return {
+    page,
+    pageSize,
+    search,
+    fundingRoundId,
+    status,
+    sort,
+    direction: direction ?? DEFAULT_ASSIGNMENT_SORT_DIRECTIONS[sort],
+  };
 }
 
 export function isReviewApplicationId(value: string): boolean {

@@ -1,5 +1,5 @@
 import { reviewHandlers } from "@/lib/reviews/runtime";
 
-export function GET(): Promise<Response> {
-  return reviewHandlers.listAssignments();
+export function GET(request: Request): Promise<Response> {
+  return reviewHandlers.listAssignments(request);
 }

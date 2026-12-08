@@ -12,8 +12,15 @@ import type {
   ReviewRepository,
   ReviewTransaction,
   ReviewerAssignment,
+  ReviewerAssignmentPage,
   TimelineEventInput,
 } from "./service";
+import type { ReviewerAssignmentListQuery } from "./validation";
+import {
+  buildReviewerAssignmentOrderBy,
+  buildReviewerAssignmentWhere,
+  buildReviewerEligibleAssignmentWhere,
+} from "./assignment-list-query";
 
 const reviewSelect = {
   id: true,
@@ -327,25 +334,61 @@ export function createReviewTransaction(
   };
 }
 
-export const reviewRepository: ReviewRepository = {
-  async listReviewerAssignments(reviewerId) {
-    const assignments = await prisma.reviewerAssignmentEpisode.findMany({
+// Shared by the repository (global client, one batch transaction) and the
+// rollback integration test (transaction client), so the test runs the real queries.
+export function buildReviewerAssignmentListQueries(
+  client: Prisma.TransactionClient,
+  reviewerId: string,
+  query: ReviewerAssignmentListQuery,
+) {
+  const where = buildReviewerAssignmentWhere(reviewerId, query);
+  return {
+    page: client.reviewerAssignmentEpisode.findMany({
+      where,
+      orderBy: buildReviewerAssignmentOrderBy(query),
+      skip: (query.page - 1) * query.pageSize,
+      take: query.pageSize,
+      select: withReviewerReview(reviewerId),
+    }),
+    count: client.reviewerAssignmentEpisode.count({ where }),
+    // Filter options come from the reviewer's own eligible assignments only.
+    fundingRounds: client.fundingRound.findMany({
       where: {
-        reviewerId,
-        removedAt: null,
-        completedAt: null,
-        application: {
-          status: {
-            in: [ApplicationStatus.ASSIGNED, ApplicationStatus.UNDER_REVIEW],
+        applications: {
+          some: {
+            assignmentEpisodes: {
+              some: buildReviewerEligibleAssignmentWhere(reviewerId),
+            },
           },
-          conflictDeclarations: { none: { reviewerId } },
         },
       },
-      orderBy: [{ dueDate: "asc" }, { assignedAt: "desc" }, { id: "asc" }],
-      take: 100,
-      select: withReviewerReview(reviewerId),
-    });
-    return assignments.map(toReviewerAssignment);
+      orderBy: { name: "asc" },
+      select: { id: true, name: true },
+    }),
+  };
+}
+
+export function toReviewerAssignmentPage(
+  assignments: DatabaseReviewerAssignment[],
+  total: number,
+  fundingRounds: Array<{ id: string; name: string }>,
+): ReviewerAssignmentPage {
+  return {
+    assignments: assignments.map(toReviewerAssignment),
+    total,
+    fundingRounds,
+  };
+}
+
+export const reviewRepository: ReviewRepository = {
+  async listReviewerAssignments(reviewerId, query) {
+    const queries = buildReviewerAssignmentListQueries(prisma, reviewerId, query);
+    const [assignments, total, fundingRounds] = await prisma.$transaction([
+      queries.page,
+      queries.count,
+      queries.fundingRounds,
+    ]);
+    return toReviewerAssignmentPage(assignments, total, fundingRounds);
   },
 
   async getReviewerAssignment(applicationId, reviewerId) {

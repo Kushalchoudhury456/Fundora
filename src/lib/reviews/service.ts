@@ -12,6 +12,7 @@ import {
 import type {
   ReviewCompletionInput,
   ReviewDraftInput,
+  ReviewerAssignmentListQuery,
 } from "./validation";
 import { ReviewInputValidationError } from "./validation";
 
@@ -54,6 +55,12 @@ export type AssignmentRecord = {
 
 export type ReviewerAssignment = AssignmentRecord & {
   review: ReviewRecord | null;
+};
+
+export type ReviewerAssignmentPage = {
+  assignments: ReviewerAssignment[];
+  total: number;
+  fundingRounds: Array<{ id: string; name: string }>;
 };
 
 export type CompletedReviewForReviewer = ReviewRecord & {
@@ -141,7 +148,10 @@ export interface ReviewTransaction extends ConflictDeclarationReader {
 }
 
 export interface ReviewRepository {
-  listReviewerAssignments(reviewerId: string): Promise<ReviewerAssignment[]>;
+  listReviewerAssignments(
+    reviewerId: string,
+    query: ReviewerAssignmentListQuery,
+  ): Promise<ReviewerAssignmentPage>;
   getReviewerAssignment(
     applicationId: string,
     reviewerId: string,
@@ -237,8 +247,11 @@ function asDraftInput(input: ReviewCompletionInput): ReviewDraftInput {
 
 export function createReviewService(repository: ReviewRepository) {
   return {
-    listReviewerAssignments(reviewerId: string) {
-      return repository.listReviewerAssignments(reviewerId);
+    listReviewerAssignments(
+      reviewerId: string,
+      query: ReviewerAssignmentListQuery,
+    ) {
+      return repository.listReviewerAssignments(reviewerId, query);
     },
 
     getReviewerAssignment(applicationId: string, reviewerId: string) {

@@ -28,7 +28,26 @@ import {
 import type {
   ReviewCompletionInput,
   ReviewDraftInput,
+  ReviewerAssignmentListQuery,
 } from "./validation";
+import { parseReviewerAssignmentListQuery } from "./validation";
+
+function listQuery(
+  overrides: Partial<ReviewerAssignmentListQuery> = {},
+): ReviewerAssignmentListQuery {
+  return {
+    ...parseReviewerAssignmentListQuery(new URLSearchParams()),
+    ...overrides,
+  };
+}
+
+function activeList(
+  service: ReturnType<typeof createReviewService>,
+  id: string,
+  overrides: Partial<ReviewerAssignmentListQuery> = {},
+) {
+  return service.listReviewerAssignments(id, listQuery(overrides));
+}
 
 const reviewerId = "00000000-0000-4000-8000-000000000010";
 const ownerId = "00000000-0000-4000-8000-000000000020";
@@ -129,18 +148,47 @@ function createMemoryRepository(options: {
   }
 
   const repository: ReviewRepository = {
-    async listReviewerAssignments(id) {
-      return state.assignments
-        .filter(
-          (assignment) =>
-            assignment.reviewerId === id &&
-            assignment.removedAt === null &&
-            assignment.completedAt === null &&
-            (assignment.application.status === ApplicationStatus.ASSIGNED ||
-              assignment.application.status === ApplicationStatus.UNDER_REVIEW) &&
-            !state.conflicts.includes(`${assignment.applicationId}:${id}`),
-        )
-        .map((assignment) => ({
+    async listReviewerAssignments(id, query) {
+      const eligible = state.assignments.filter(
+        (assignment) =>
+          assignment.reviewerId === id &&
+          assignment.removedAt === null &&
+          assignment.completedAt === null &&
+          (assignment.application.status === ApplicationStatus.ASSIGNED ||
+            assignment.application.status === ApplicationStatus.UNDER_REVIEW) &&
+          !state.conflicts.includes(`${assignment.applicationId}:${id}`),
+      );
+      // In-memory simulation of the database filter, order and paging.
+      const matching = eligible.filter(
+        (assignment) =>
+          (!query.status || assignment.application.status === query.status) &&
+          (!query.fundingRoundId ||
+            assignment.application.fundingRound.id === query.fundingRoundId) &&
+          (!query.search ||
+            assignment.application.organizationName
+              .toLowerCase()
+              .includes(query.search.toLowerCase())),
+      );
+      const key = (assignment: AssignmentRecord) =>
+        query.sort === "dueDate"
+          ? assignment.dueDate
+          : query.sort === "assignedAt"
+            ? assignment.assignedAt
+            : query.sort === "organizationName"
+              ? assignment.application.organizationName
+              : ["ASSIGNED", "UNDER_REVIEW"].indexOf(assignment.application.status);
+      const ordered = [...matching].sort((left, right) => {
+        const a = key(left);
+        const b = key(right);
+        const primary = a < b ? -1 : a > b ? 1 : 0;
+        return (query.direction === "asc" ? primary : -primary) ||
+          (left.id < right.id ? -1 : 1);
+      });
+      const start = (query.page - 1) * query.pageSize;
+      return {
+        total: ordered.length,
+        fundingRounds: [],
+        assignments: ordered.slice(start, start + query.pageSize).map((assignment) => ({
           ...clone(assignment),
           review:
             clone(
@@ -150,7 +198,8 @@ function createMemoryRepository(options: {
                   review.reviewerId === id,
               ) ?? null,
             ),
-        }));
+        })),
+      };
     },
     async getReviewerAssignment(appId, id) {
       const assignment = state.assignments.find(
@@ -513,7 +562,7 @@ test("restricts application access to eligible active assignments", async () => 
   });
   const service = createReviewService(memory.repository);
 
-  assert.equal((await service.listReviewerAssignments(reviewerId)).length, 1);
+  assert.equal((await activeList(service, reviewerId)).assignments.length, 1);
   assert.ok(await service.getReviewerAssignment(applicationId, reviewerId));
   assert.equal(
     await service.getReviewerAssignment("unknown-application", reviewerId),
@@ -534,7 +583,7 @@ test("allows existing assigned work on archived applications", async () => {
   });
   const service = createReviewService(memory.repository);
 
-  assert.equal((await service.listReviewerAssignments(reviewerId)).length, 1);
+  assert.equal((await activeList(service, reviewerId)).assignments.length, 1);
 });
 
 test("blocks all review access immediately after a COI is recorded", async () => {
@@ -543,7 +592,7 @@ test("blocks all review access immediately after a COI is recorded", async () =>
   });
   const service = createReviewService(memory.repository);
 
-  assert.deepEqual(await service.listReviewerAssignments(reviewerId), []);
+  assert.deepEqual((await activeList(service, reviewerId)).assignments, []);
   assert.equal(await service.getReviewerAssignment(applicationId, reviewerId), null);
   await assert.rejects(
     service.saveDraft(reviewerId, applicationId, draftInput),
@@ -579,7 +628,7 @@ test("COI removes only the incomplete assignment and preserves its draft", async
   });
   assert.equal(state.notifications.length, 1);
   assert.match(state.notifications[0].message, /conflict of interest/);
-  assert.deepEqual(await service.listReviewerAssignments(reviewerId), []);
+  assert.deepEqual((await activeList(service, reviewerId)).assignments, []);
 });
 
 test("COI after completion preserves the completed review and assignment episode", async () => {
@@ -714,4 +763,97 @@ test("shared assignment policy rejects a reviewer with an existing COI", async (
     ConflictPreventsAssignmentError,
   );
   await assertNoConflictForAssignment(reader, "other-application", reviewerId);
+});
+
+function listedAssignment(
+  n: number,
+  options: {
+    reviewerId?: string;
+    name: string;
+    dueDate: string;
+    assignedAt: string;
+    status?: ApplicationStatus;
+    roundId?: string;
+  },
+): AssignmentRecord {
+  const base = createAssignment({
+    id: `00000000-0000-4000-8000-0000000007${n}0`,
+    reviewerId: options.reviewerId,
+    application: {
+      ...createApplication({ status: options.status }),
+      id: `00000000-0000-4000-8000-0000000008${n}0`,
+      organizationName: options.name,
+      fundingRound: {
+        id: options.roundId ?? "00000000-0000-4000-8000-000000000040",
+        name: "Round",
+      },
+    },
+  });
+  return {
+    ...base,
+    applicationId: `00000000-0000-4000-8000-0000000008${n}0`,
+    dueDate: options.dueDate,
+    assignedAt: options.assignedAt,
+  };
+}
+
+test("reviewer assignment list filters, sorts, ties and paginates for the session reviewer only", async () => {
+  const otherReviewerId = "00000000-0000-4000-8000-000000000011";
+  const roundB = "00000000-0000-4000-8000-000000000041";
+  const records = [
+    listedAssignment(1, { name: "Beta Trust", dueDate: "2026-12-20", assignedAt: "2026-12-03T10:00:00.000Z" }),
+    listedAssignment(2, { name: "Alpha Fund", dueDate: "2026-12-10", assignedAt: "2026-12-01T10:00:00.000Z", status: ApplicationStatus.UNDER_REVIEW }),
+    listedAssignment(3, { name: "Gamma Alliance", dueDate: "2026-12-10", assignedAt: "2026-12-02T10:00:00.000Z", roundId: roundB }),
+    listedAssignment(4, { name: "Alpha Beta", dueDate: "2026-12-30", assignedAt: "2026-12-02T10:00:00.000Z", status: ApplicationStatus.UNDER_REVIEW, roundId: roundB }),
+    listedAssignment(5, { reviewerId: otherReviewerId, name: "Alpha Secret", dueDate: "2026-12-01", assignedAt: "2026-12-01T09:00:00.000Z" }),
+    listedAssignment(6, { name: "Alpha Removed", dueDate: "2026-12-05", assignedAt: "2026-12-01T08:00:00.000Z" }),
+  ];
+  records[5] = { ...records[5], removedAt: "2026-12-04T10:00:00.000Z" };
+  const memory = createMemoryRepository({
+    assignments: records,
+    conflicts: [`${records[2].applicationId}:${otherReviewerId}`],
+  });
+  const service = createReviewService(memory.repository);
+  const id = (n: number) => records[n - 1].id;
+  const ids = async (overrides: Partial<ReviewerAssignmentListQuery>) =>
+    (await activeList(service, reviewerId, overrides)).assignments.map(
+      (assignment) => assignment.id,
+    );
+
+  // Default: due date ascending; the equal due dates (2 and 3) fall back to id.
+  assert.deepEqual(await ids({}), [id(2), id(3), id(1), id(4)]);
+  // Reviewer B sees only their own assignment, and nothing of reviewer A's.
+  assert.deepEqual(
+    (await activeList(service, otherReviewerId)).assignments.map((entry) => entry.id),
+    [id(5)],
+  );
+
+  const cases: Array<[ReviewerAssignmentListQuery["sort"], string[]]> = [
+    ["dueDate", [id(2), id(3), id(1), id(4)]],
+    ["assignedAt", [id(2), id(3), id(4), id(1)]],
+    ["organizationName", [id(4), id(2), id(1), id(3)]],
+    ["status", [id(1), id(3), id(2), id(4)]],
+  ];
+  for (const [sort, ascending] of cases) {
+    assert.deepEqual(await ids({ sort, direction: "asc" }), ascending, sort);
+  }
+  // Descending reverses the primary key only; tied rows keep id ascending.
+  assert.deepEqual(await ids({ sort: "dueDate", direction: "desc" }), [id(4), id(1), id(2), id(3)]);
+  assert.deepEqual(await ids({ sort: "assignedAt", direction: "desc" }), [id(1), id(3), id(4), id(2)]);
+  assert.deepEqual(await ids({ sort: "organizationName", direction: "desc" }), [id(3), id(1), id(2), id(4)]);
+  assert.deepEqual(await ids({ sort: "status", direction: "desc" }), [id(2), id(4), id(1), id(3)]);
+
+  assert.deepEqual(await ids({ search: "alpha" }), [id(2), id(4)]);
+  assert.deepEqual(await ids({ status: ApplicationStatus.UNDER_REVIEW }), [id(2), id(4)]);
+  assert.deepEqual(await ids({ fundingRoundId: roundB }), [id(3), id(4)]);
+  assert.deepEqual(
+    await ids({ search: "alpha", fundingRoundId: roundB, sort: "organizationName", direction: "desc" }),
+    [id(4)],
+  );
+
+  const first = await activeList(service, reviewerId, { pageSize: 3, sort: "assignedAt" });
+  const second = await activeList(service, reviewerId, { pageSize: 3, sort: "assignedAt", page: 2 });
+  assert.equal(first.total, 4);
+  assert.deepEqual(first.assignments.map((entry) => entry.id), [id(2), id(3), id(4)]);
+  assert.deepEqual(second.assignments.map((entry) => entry.id), [id(1)]);
 });

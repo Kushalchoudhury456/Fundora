@@ -19,7 +19,10 @@ import {
   type ProgramOfficerNotification,
   type ReviewRecord,
 } from "./service";
-import type { ReviewDraftInput } from "./validation";
+import type {
+  ReviewDraftInput,
+  ReviewerAssignmentListQuery,
+} from "./validation";
 
 const reviewer: AuthenticatedUser = {
   id: "00000000-0000-4000-8000-000000000010",
@@ -83,6 +86,8 @@ function makeHandlers(options: {
   serviceOverrides?: Partial<ReviewHandlerService>;
 } = {}) {
   const calls: {
+    listReviewerId?: string;
+    listQuery?: ReviewerAssignmentListQuery;
     saveReviewerId?: string;
     saveApplicationId?: string;
     saveInput?: ReviewDraftInput;
@@ -93,8 +98,10 @@ function makeHandlers(options: {
     markedNotificationId?: string;
   } = {};
   const service: ReviewHandlerService = {
-    async listReviewerAssignments() {
-      return [];
+    async listReviewerAssignments(id, query) {
+      calls.listReviewerId = id;
+      calls.listQuery = query;
+      return { assignments: [], total: 0, fundingRounds: [] };
     },
     async getReviewerAssignment() {
       return null;
@@ -180,11 +187,67 @@ const validCompletion = JSON.stringify({
   comments: "A complete evaluation.",
 });
 
+test("assignment list uses the session reviewer, parsed query, and pagination body", async () => {
+  const { handlers, calls } = makeHandlers();
+  const response = await handlers.listAssignments(
+    request(
+      "/api/reviewer/assignments?search=green&sort=organizationName&direction=desc&page=2&pageSize=10",
+      "GET",
+    ),
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.listReviewerId, reviewer.id);
+  assert.equal(calls.listQuery?.search, "green");
+  assert.equal(calls.listQuery?.sort, "organizationName");
+  assert.equal(calls.listQuery?.direction, "desc");
+  assert.deepEqual(body.pagination, {
+    page: 2,
+    pageSize: 10,
+    total: 0,
+    totalPages: 1,
+  });
+});
+
+test("assignment list accepts empty filter values submitted by the GET form", async () => {
+  const { handlers, calls } = makeHandlers();
+  const response = await handlers.listAssignments(
+    request("/api/reviewer/assignments?search=&fundingRoundId=&status=&sort=dueDate&direction=asc", "GET"),
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.listReviewerId, reviewer.id);
+  assert.equal(calls.listQuery?.fundingRoundId, undefined);
+  assert.equal(calls.listQuery?.status, undefined);
+});
+
+test("assignment list rejects client reviewer ids, repeated and invalid parameters", async () => {
+  for (const query of [
+    `reviewerId=${reviewer.id}`,
+    "sort=dueDate&sort=status",
+    "sort=bogus",
+    "status=SUBMITTED",
+    "pageSize=1000",
+  ]) {
+    const { handlers, calls } = makeHandlers();
+    const response = await handlers.listAssignments(
+      request(`/api/reviewer/assignments?${query}`, "GET"),
+    );
+    assert.equal(response.status, 400, query);
+    assert.equal(calls.listReviewerId, undefined, query);
+  }
+});
+
 test("requires authentication and reviewer role on review endpoints", async () => {
   const unauthenticated = makeHandlers({ reviewerAuthError: "unauthenticated" });
-  const unauthenticatedResponse = await unauthenticated.handlers.listAssignments();
+  const unauthenticatedResponse = await unauthenticated.handlers.listAssignments(
+    request("/api/reviewer/assignments", "GET"),
+  );
   const wrongRole = makeHandlers({ reviewerAuthError: "forbidden" });
-  const forbiddenResponse = await wrongRole.handlers.listAssignments();
+  const forbiddenResponse = await wrongRole.handlers.listAssignments(
+    request("/api/reviewer/assignments", "GET"),
+  );
 
   assert.equal(unauthenticatedResponse.status, 401);
   assert.equal(forbiddenResponse.status, 403);
@@ -372,7 +435,9 @@ test("keeps authenticated API responses private and avoids database error leakag
       },
     },
   });
-  const response = await handlers.listAssignments();
+  const response = await handlers.listAssignments(
+    request("/api/reviewer/assignments", "GET"),
+  );
   const body = await response.text();
 
   assert.equal(response.status, 500);
