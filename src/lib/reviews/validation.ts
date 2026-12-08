@@ -10,7 +10,7 @@ const SCORE_FIELDS = [
   "budgetJustificationScore",
 ] as const;
 const REVIEW_FIELDS = [...SCORE_FIELDS, "comments"] as const;
-const REVIEW_COMMENT_MAX_LENGTH = 5_000;
+export const REVIEW_COMMENT_MAX_LENGTH = 5_000;
 const CONFLICT_REASON_MAX_LENGTH = 2_000;
 const NOTIFICATION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

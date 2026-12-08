@@ -20,6 +20,16 @@ export function buildReviewerEligibleAssignmentWhere(
   };
 }
 
+export function buildReviewerAssignmentAccessWhere(
+  applicationId: string,
+  reviewerId: string,
+): Prisma.ReviewerAssignmentEpisodeWhereInput {
+  return {
+    ...buildReviewerEligibleAssignmentWhere(reviewerId),
+    applicationId,
+  };
+}
+
 export function buildReviewerAssignmentWhere(
   reviewerId: string,
   query: Pick<ReviewerAssignmentListQuery, "search" | "fundingRoundId" | "status">,

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { ApplicationStatus, ReviewStatus, UserRole } from "@/generated/prisma/enums";
+import { ReviewStatus, UserRole } from "@/generated/prisma/enums";
 import { Prisma } from "@/generated/prisma/client";
 import { createApplicationTransaction } from "@/lib/grant-applications/prisma-repository";
 import { prisma } from "@/lib/prisma";
@@ -18,6 +18,7 @@ import type {
 } from "./service";
 import type { ReviewerAssignmentListQuery } from "./validation";
 import {
+  buildReviewerAssignmentAccessWhere,
   buildReviewerAssignmentOrderBy,
   buildReviewerAssignmentWhere,
   buildReviewerEligibleAssignmentWhere,
@@ -428,18 +429,7 @@ export const reviewRepository: ReviewRepository = {
 
   async getReviewerAssignment(applicationId, reviewerId) {
     const assignment = await prisma.reviewerAssignmentEpisode.findFirst({
-      where: {
-        applicationId,
-        reviewerId,
-        removedAt: null,
-        completedAt: null,
-        application: {
-          status: {
-            in: [ApplicationStatus.ASSIGNED, ApplicationStatus.UNDER_REVIEW],
-          },
-          conflictDeclarations: { none: { reviewerId } },
-        },
-      },
+      where: buildReviewerAssignmentAccessWhere(applicationId, reviewerId),
       orderBy: [{ assignedAt: "desc" }, { id: "asc" }],
       select: withReviewerReview(reviewerId),
     });

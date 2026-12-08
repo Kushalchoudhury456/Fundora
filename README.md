@@ -208,6 +208,11 @@ Set `DATABASE_URL` and `DIRECT_URL` in your local environment or deployment secr
 do not commit their values. The application and seed use `DATABASE_URL`. The existing
 `prisma7.config.ts` uses `DIRECT_URL` for migration operations.
 
+Set `APPLICATION_TIMELINE_CURSOR_ENCRYPTION_KEY` as a deployment-managed secret. It must be
+the same cryptographically random 32-byte key, encoded as unpadded base64url, on every app
+instance. Keep it out of source control and logs. Changing the key invalidates outstanding
+timeline cursors; clients can restart pagination from the newest page.
+
 Apply migrations before seeding:
 
 ```bash

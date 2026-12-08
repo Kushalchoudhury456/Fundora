@@ -7,10 +7,14 @@ export interface ConflictDeclarationReader {
   ): Promise<boolean>;
 }
 
-export interface ReviewerConflictTransaction extends ConflictDeclarationReader {
+export interface ReviewerRowLockTransaction {
   lockApplication(applicationId: string): Promise<void>;
   lockReviewer(reviewerId: string): Promise<void>;
 }
+
+export interface ReviewerConflictTransaction
+  extends ConflictDeclarationReader,
+    ReviewerRowLockTransaction {}
 
 export class ConflictPreventsAssignmentError extends Error {
   constructor() {
@@ -30,7 +34,7 @@ export async function assertNoConflictForAssignment(
 }
 
 export async function lockApplicationAndReviewer(
-  transaction: ReviewerConflictTransaction,
+  transaction: ReviewerRowLockTransaction,
   applicationId: string,
   reviewerId: string,
 ): Promise<void> {

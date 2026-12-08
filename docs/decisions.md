@@ -14,7 +14,10 @@ Requirements R1–R7 are complete. R8 implementation and dedicated live database
 complete, and screenshots of the displayed dashboard were reviewed. In an authenticated Reviewer
 session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This
 verifies that tested direct-access restriction, not every possible role or authorization scenario.
-R9–R10 remain future work.
+R9 implementation and verification are complete, including automated tests, real PostgreSQL
+pagination verification, browser verification of the Load Older action, and production-build
+checks. Not every authorization scenario or TRUNCATE behavior has been tested. R10 has not
+started.
 
 ## Decision 1 — DEC-001 — Handling a conflict declared after assignment
 
@@ -239,14 +242,33 @@ R9–R10 remain future work.
   pairs to complete independently.
 - **Verification:** Covered by bulk service tests and targeted Neon integration verification.
 
-## Decision 10 — DEC-010 — Additional timeline events
+## Decision 10 — DEC-010 — Application timeline visibility and comments
 
-- **Status:** Proposed
-- **Topic:** Whether to include events beyond creation, status changes, assignments/removals, and
-  comments.
-- **Chose:** Pending review.
-- **Rejected:** Pending review.
-- **Why:** The extra event types and visibility rules have not been approved.
+- **Status:** Accepted
+- **Decision date:** 2026-12-09
+- **Implementation status:** Complete and verified
+- **Topic:** The event types, access rules, projections, and comment behavior for the R9
+  application timeline.
+- **Decision:** Expose only
+  `APPLICATION_CREATED`, `STATUS_CHANGED`, `REVIEWER_ASSIGNED`,
+  `REVIEWER_REMOVED`, and `COMMENT`. A Program Officer can access their own applications,
+  including archived applications. A Reviewer can access an application only while the existing
+  active-assignment and COI eligibility rules permit it; check eligibility on every read and
+  comment write. Keep timeline comments separate from `Review.comments`, derive the comment actor
+  from the authenticated principal, cap trimmed comments at 5,000 characters, and use stable
+  `(createdAt DESC, id DESC)` keyset pagination. Encrypt versioned cursors with AES-256-GCM,
+  a random nonce, and application/order-bound authenticated data; use the deployment-managed
+  32-byte base64url `APPLICATION_TIMELINE_CURSOR_ENCRYPTION_KEY` consistently across app instances.
+  Return explicit allowlisted projections, with generic assignment/removal events and only the
+  comment author's display name.
+- **Alternatives considered:** Displaying other stored event types, returning raw event payloads
+  or internal identifiers in display
+  projections or client-readable cursors, allowing reviewers to read after their assignment
+  becomes ineligible, or updating/deleting existing timeline events. These alternatives were
+  considered but not adopted.
+- **Implementation rationale:** This approach is intended to preserve existing authorization
+  rules and PostgreSQL's append-only event history while limiting the information exposed to each
+  participant. Implementation and verification are complete.
 
 ## Decision 11 — DEC-011 — Reviewer-capacity concurrency
 
@@ -354,8 +376,9 @@ R9–R10 remain future work.
   deployment, and integration tests. They do not replace authorization or validation.
 - **Implementation implications:** Add trigger functions in a SQL migration; keep event writes
   append-only and preserve foreign-key targets for history.
-- **Verification plan:** Attempt update/delete directly through the database test connection for
-  timeline rows and completed reviews; verify rejection, while draft completion succeeds. Not run.
+- **Verification:** The R9 PostgreSQL test rejected timeline-event UPDATE and DELETE attempts and
+  verified rollback. TRUNCATE, completed-review trigger attempts, and draft completion were not
+  tested by this R9 verification.
 - **Learning:** See [engineering-journal.md](engineering-journal.md#integrity-that-a-schema-does-not-provide-by-itself).
 
 ## Decision 15 — DEC-015 — Transactional decision threshold
@@ -527,7 +550,7 @@ Statuses distinguish approval from implementation and verification.
 | DEC-007 | Funded/Rejected decision fields | Accepted |
 | DEC-008 | Bulk assignment due date | Accepted; implemented and verified |
 | DEC-009 | Duplicate assignment behavior/report reason | Accepted; implemented and verified |
-| DEC-010 | Additional timeline event types and visibility | Proposed |
+| DEC-010 | Application timeline visibility and comments | Accepted; implemented and verified |
 | DEC-011 | Reviewer-row lock for capacity/concurrency | Accepted; Neon integration test pending |
 | DEC-012 | Reviewer access to assigned archived applications | Accepted |
 | DEC-013 | Incomplete drafts and completion requirements | Accepted; implemented and unit-tested |
@@ -542,5 +565,11 @@ Statuses distinguish approval from implementation and verification.
 Requirements R1–R7 are complete. R8 implementation and dedicated live database verification are
 complete; visual dashboard screenshots were reviewed, and the tested authenticated Reviewer
 direct-access attempt redirected to Reviewer Overview. This does not claim that every role or
-authorization scenario was tested. R9–R10 remain future work. No decision has actually been
-reversed yet; the assignment's genuine-reversal requirement remains outstanding.
+authorization scenario was tested. R9 implementation and verification are complete: five focused
+test suites reported 39 passed, 0 failed, 0 skipped; the full database-independent regression
+reported 342 total, 321 passed, 0 failed, 21 skipped; real PostgreSQL pagination verification
+against the disposable Neon branch passed 13 checks; and browser verification included the Load
+Older action. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` passed.
+The disposable Neon branch was deleted and the normal development environment restored. R10 has
+not started. No decision has actually been reversed yet; the assignment's genuine-reversal
+requirement remains outstanding.

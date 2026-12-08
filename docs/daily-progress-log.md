@@ -31,7 +31,7 @@ Git, and GitHub.
 | R6 Search, filtering, sorting, and pagination | Complete (implemented and verified) | **Latest verified state (Dec 8):** Program Officer list: the existing server-side search, filters and pagination are retained, and R6 added allowlisted server-side sorting by `createdAt`, `submissionDate`, `amountRequested`, `organizationName` and `status` with deterministic `id` tie-breaking. Reviewer active assignment list: I implemented server-side search, funding-round and status filters, sorting by `dueDate`, `assignedAt`, `organizationName` and `status`, and pagination with totals. Reviewer identity comes from the authenticated session, not the query string, and the existing eligibility and COI restrictions remain enforced. Empty `fundingRoundId` and `status` form values are treated as omitted filters. Verification: I manually verified reviewer search, filters, combined filters, organization sorting and descending order in the browser. The Program Officer sorting PostgreSQL integration test passed (1 passed, 0 failed, 0 skipped) and the Reviewer assignment-list PostgreSQL integration test passed (1 passed, 0 failed, 0 skipped). The latest full `npm test` reported 171 total, 170 passed, 0 failed, 1 skipped (the skipped test is the opt-in concurrent-removal race test, not a failure); `npx tsc --noEmit`, `npm run lint` and `npm run build` passed. Not separately verified: `%`/`_` handling in `contains`. **Chronological notes (earlier stages, superseded by the latest state above):** After a read-only audit, I implemented Step 1 only: validated `sort`/`direction` for the Program Officer application list (allowlist `createdAt`, `submissionDate`, `amountRequested`, `organizationName`, `status`; default `createdAt` desc; `id` ascending tie-breaker; database-side ordering; UI controls and links preserve the sort). It is uncommitted. Verification I ran: focused validation/service/handler tests 42 total, 39 passed, 0 failed, 3 skipped; `npm test` 156 total, 145 passed, 0 failed, 11 skipped (skips are opt-in database tests); `npx tsc --noEmit`, `npm run lint` and `npm run build` passed. Limits: the service test's in-memory repository only simulates the sort, so the real Prisma ordering is checked only through the `buildApplicationOrderBy` unit test; At that point I had run no database-backed sort test. **Update:** I then added an opt-in, rolled-back PostgreSQL sort test (`src/lib/grant-applications/prisma-repository.integration.test.ts`, development-host guard, covers all five fields in both directions, `id` tie-breaks, `skip`/`take` pagination across ties, and a status filter). I have only run it without the flag (skipped); `npm test` 159 total, 147 passed, 0 failed, 12 skipped; tsc, lint and build passed. It has not been run against the database, so the real PostgreSQL ordering remains unverified. My first real run failed with a Prisma interactive-transaction timeout (5 s default, about 5.3 s reached) from the many sequential queries, so I adjusted the test harness only: one `createMany` for the fixtures and an explicit 30 s `timeout` (10 s `maxWait`) scoped to that test's transaction; assertions and the development-host guard are unchanged. After the adjustment: file without the flag skipped (1 skipped); `npm test` 159 total, 147 passed, 0 failed, 12 skipped; tsc, lint and build passed; I have not re-run it against the database. Pending: the wildcard-character handling check for `contains`; the `%`/`_` check remains open. (Update: the later Program Officer PostgreSQL run passed; see the latest verified state above.) **R6 Step 2 (Reviewer active assignment list):** I implemented server-side search by organization, funding-round and status filters, sorting by due date, assignment date, organization and status in both directions with an `id` tie-breaker, and bounded pagination with a total count, with controls that preserve the parameters. The reviewer identity comes only from the session, `reviewerId` in the query is rejected with 400, and the existing eligibility and COI exclusion rules are unchanged. I did not change R5 workflows, the Completed Reviews page, the schema or seed data. Verification I ran: `npm test` 168 total, 156 passed, 0 failed, 12 skipped; `npx tsc --noEmit`, `npm run lint` and `npm run build` passed; `git diff --check` clean. Not done: a database-backed reviewer-list test and browser testing; the service test's in-memory repository only simulates filtering and sorting. Uncommitted. **Form fix:** a review found that the filter form submits empty `fundingRoundId` and `status` for "All", which my parser rejected; the parser now treats both empty values as omitted filters while still rejecting invalid non-empty, repeated and unknown parameters. Re-run: focused tests 22 passed; `npm test` 170 total, 158 passed, 0 failed, 12 skipped; tsc, lint and build passed; `git diff --check` clean. No browser verification. **PostgreSQL test:** I added an opt-in, rolled-back reviewer-list test (`src/lib/reviews/assignment-list.integration.test.ts`, development-host guard on `DATABASE_URL` and `DIRECT_URL`, test-local 90 s timeout) that runs the repository's real query builders through the transaction client; I extracted `buildReviewerAssignmentListQueries` and `toReviewerAssignmentPage` for this without changing behaviour. Implementation done; unit tests passed; browser verification not done; **PostgreSQL verification not done** (I have only run it without the flag, where it is skipped). Checks after adding it: `npm test` 171 total, 158 passed, 0 failed, 13 skipped; tsc, lint and build passed; `git diff --check` clean. |
 | R7 Bulk assignment and CSV export | Complete | Bulk assignment and completed-review CSV export are implemented and verified. Final evidence is recorded below. |
 | R8 Dashboard analytics | Implemented; live database, dashboard display, and tested Reviewer direct-access restriction verified | I implemented the owner-scoped analytics backend and dashboard. The corrected dedicated development Neon integration test passed (1 passed, 0 failed, 0 skipped), including actual queries, cross-owner isolation, rollback, and fixture-cleanup verification. Screenshots reviewed the four KPIs, status and funding-round breakdowns, and eight weekly decision buckets. In an authenticated Reviewer session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This verifies that tested access restriction, not every possible role or authorization scenario. |
-| R9 Append-only timeline and comments | Partial | Append-only events exist for implemented workflows; the full R9 timeline and comments scope remains pending. |
+| R9 Append-only timeline and comments | Implemented and verified | **Current state (Dec 9):** The implementation is integrated into both detail pages, with encrypted cursors, owner/reviewer access checks, COI eligibility, append-only comments, and keyset pagination. Five focused test suites reported 39 passed, 0 failed, 0 skipped. The full database-independent regression reported 342 total, 321 passed, 0 failed, and 21 skipped. Real PostgreSQL pagination verification on a disposable Neon branch passed 13 checks. The PostgreSQL append-only integration test passed (1 passed, 0 failed, 0 skipped). Browser verification included the Load Older action, plus the Program Officer and Reviewer scenarios recorded below. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` passed. The disposable Neon branch was deleted and the normal development environment restored. Not every authorization scenario or TRUNCATE behavior was tested. |
 | R10 Overdue alerts | Not started | Planned for Day 4. |
 
 After R1–R10 are implemented and verified, I will assess remaining time separately. No additional
@@ -168,3 +168,136 @@ passed, 0 failed, and 20 skipped with `FUNDORA_DATABASE_INTEGRATION=0`. Separate
 R8 live database test passed as above. `npx tsc --noEmit`, `npm run lint`, and `npm run build`
 passed. The confirmed application-wide currency is USD; the shared formatter changes presentation
 only, leaving database Decimal values and machine-readable API strings unchanged.
+
+**December 8, 2026 — R9 Stage 1 backend foundation.** I implemented the Stage 1 validation,
+types, repository, and service without adding API routes or frontend components. Comment
+validation accepts only a string `comment`, trims it, rejects empty/oversized values and extra
+fields, and reuses the existing 5,000-character review-comment limit. Timeline reads return
+explicit projections for only the five approved event types. Program Officer access is scoped to
+the owner without excluding archived applications; Reviewer access reuses the existing active
+assignment and COI predicate. Reads use stable `(createdAt DESC, id DESC)` keyset pagination and
+preserve PostgreSQL microsecond timestamp precision in the cursor. Comment writes append a
+`COMMENT` event with the authenticated actor; Reviewer eligibility is rechecked in the write
+transaction after application-then-reviewer locks.
+
+I added repository-mock and service/validation tests, a regression test for the shared Reviewer
+eligibility predicate, and an opt-in PostgreSQL append-only trigger integration test. The
+integration test recovers expected update/delete failures to savepoints, verifies event
+immutability, and rolls back all fixtures; I authored it but did not execute it. Focused
+database-independent tests reported 18 passed, 0 failed, 0 skipped. `npx tsc --noEmit` and
+targeted ESLint passed. I did not connect to a database, run browser tests, migrations, or
+integration tests. R9 API routes and frontend work remain for Stage 2.
+
+**December 8, 2026 — R9 Stage 2 API and security.** I added the authenticated timeline route
+with GET and POST handlers, using session-derived identity and the Stage 1 service/repository.
+GET validates the application ID and cursor; POST requires same-origin JSON, uses the bounded
+request-body helper, and validates comment content. Responses are private/no-store and map
+authorization and unexpected errors without exposing internal details. Reviewer access is
+rechecked by the service/repository on each operation, including inside the comment transaction.
+
+The focused database-independent Stage 1/2 suite reported 30 passed, 0 failed, 0 skipped.
+`npx tsc --noEmit`, targeted ESLint, and `git diff --check` passed. I did not access a database,
+run integration tests, migrations, or browser tests. R9 frontend work and the authored
+PostgreSQL append-only trigger integration test remain pending.
+
+**December 8, 2026 — R9 Stage 3 timeline component.** I created a standalone client-side
+application timeline component and component tests without changing either application detail
+page. It renders all five approved event types oldest-to-newest, displays status transitions and
+generic assignment messages, and renders comment authors and text as escaped text. The comment
+form enforces the 5,000-character limit, rejects blank text, reports remaining characters, and
+keeps entered text on request failure. Comment submission is locked against duplicate in-flight
+requests; successful submission appends the returned event and clears the form. Load Older uses
+the existing cursor API, prevents re-fetching an already loaded cursor, and prepends each older
+page while preserving the endpoint's stable page ordering.
+
+The focused component suite reported 11 passed, 0 failed, 0 skipped. `npx tsc --noEmit`,
+targeted ESLint, and `git diff --check` passed. I did not access a database, run integration tests,
+or perform browser verification. The component is not yet integrated into Program Officer or
+Reviewer pages; that work remains outside this stage.
+
+**December 8, 2026 — R9 Stage 4 page integration.** I integrated the same timeline component
+into the Program Officer application detail page and Reviewer assignment detail page. Both pages
+load the initial timeline through the shared timeline service using the authenticated session
+user and the validated application ID. The Program Officer page retains owner scoping and does
+not exclude archived applications. The Reviewer page first requires the existing eligible
+assignment, then uses the timeline service for its own access check; an eligibility denial maps
+to not-found, preserving denial for removed, completed, or conflicted assignments.
+
+Focused component, timeline repository/service, and Reviewer service tests reported 46 passed,
+0 failed, 0 skipped. `npx tsc --noEmit`, targeted ESLint, and `git diff --check` passed. No
+database, integration, or browser tests were run. I found no existing page-level test files or
+page-render test convention in these route folders; existing service/repository tests verify the
+owner archived-access and Reviewer eligibility rules.
+
+**December 8, 2026 — R9 Stage 5 final review and verification.** I reviewed the R9 requirement,
+API and service authorization, repository projections and keyset pagination, comment-write
+transaction and Reviewer recheck, component behavior, page integrations, and the append-only
+trigger test. With `FUNDORA_DATABASE_INTEGRATION=0` and concurrency integration disabled, the
+full `npm test` suite reported 342 tests: 321 passed, 0 failed, and 21 skipped. `npx tsc --noEmit`,
+`npm run lint`, and `npm run build` passed; the build ran with `DATABASE_URL` and `DIRECT_URL`
+blank, and no database or browser verification was performed. The append-only PostgreSQL test
+remains unrun.
+
+The read-only review found an acceptance caveat: `encodeTimelineCursor` base64url-encodes JSON
+containing the timeline event UUID, and GET returns that token as `nextCursor`. Base64 is
+reversible, so a client can recover an internal event ID despite the ID being absent from event
+display projections. This does not bypass the per-request application authorization check, but
+does not satisfy the broader no-internal-ID-disclosure expectation. I made no application-source
+changes; the token needs a decision/remediation before R9 acceptance. The current branch is
+`master` at `ff0c002`; all R9 changes remain unstaged. No database operations, migrations, commits,
+or pushes were performed.
+
+**December 8, 2026 — R9 cursor confidentiality remediation.** After approval to use a dedicated
+deployment-managed secret, I replaced the reversible cursor with a versioned AES-256-GCM token
+using a fresh 12-byte cryptographic nonce. The authenticated data binds the token to its
+application ID and `(createdAt DESC, id DESC)` ordering; decryption and authentication happen
+before the cursor can be used. The runtime key is
+`APPLICATION_TIMELINE_CURSOR_ENCRYPTION_KEY`, a canonical base64url encoding of 32 random bytes,
+which deployment configuration must share across app instances. I did not edit `.env` or expose
+the key.
+
+The focused validation, repository, service, handler, and Reviewer assignment-query tests
+reported 30 passed, 0 failed, 0 skipped. `npx tsc --noEmit`, targeted ESLint, and `git diff
+--check` passed. No database or integration tests were run. The earlier Stage 5 entry records the
+finding before this remediation; the client-visible cursor no longer contains recoverable event
+IDs or timestamps. R9 remains unstaged on `master` at `ff0c002`; I did not stage, commit, or push.
+
+**December 9, 2026 — R9 PostgreSQL and browser acceptance verification.** I coordinated and
+reviewed the reported verification evidence as Project Lead, workflow and scope owner,
+decision/approval owner, and QA/acceptance lead. The implementation was AI-assisted; I do not
+claim personal authorship of AI-generated implementation code.
+
+The PostgreSQL append-only integration test,
+`src/lib/application-timeline/prisma-repository.integration.test.ts`, passed with 1 test passed,
+0 failed, and 0 skipped. It verified that timeline-event UPDATE and DELETE operations are rejected
+and that transaction rollback verification succeeds.
+
+In the Program Officer browser view, I opened the Rural Health Access Network application and
+confirmed that its timeline rendered the existing reviewer-assignment event. Empty and
+whitespace-only comments were rejected with `Enter a comment.` Ethan Chen's submitted comment was
+visible in this view.
+
+In Reviewer Ethan Chen's view, I confirmed the timeline rendered for an assigned application. I
+submitted one approved permanent acceptance-test comment and verified success feedback, author
+attribution, persistence after refresh, and visibility of the same comment in the Program Officer
+view.
+
+In Reviewer Marcus Green's view, direct access to an application not assigned to him returned
+HTTP 404, as did the corresponding unauthorized timeline GET API request. An authorized
+application returned HTTP 200 with timeline data. I confirmed empty and whitespace-only comment
+validation and the character counter, then submitted one approved permanent acceptance-test
+comment and verified persistence after refresh.
+
+The focused `src/lib/application-timeline/handlers.test.ts` suite reported 11 passed, 0 failed,
+and 0 skipped. The `validation.test.ts` suite passed; the exact test count was not recorded. The
+earlier full database-independent regression run reported 342 tests: 321 passed, 0 failed, and
+21 skipped. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` passed.
+
+After adding the cursor-encryption key to the local `.env`, I restarted the Next.js development
+server and confirmed that both Program Officer and Reviewer pages continued to display their
+existing timeline events and comments after refresh. I later verified real PostgreSQL pagination
+on a disposable Neon branch with 13 passing checks, and browser verification included the Load
+Older action. The disposable Neon branch was deleted and the normal development environment was
+restored. R9 implementation and verification are complete; DEC-010 was explicitly approved and
+accepted on December 9, 2026. I do not claim that all authorization scenarios were tested. R10
+has not started.

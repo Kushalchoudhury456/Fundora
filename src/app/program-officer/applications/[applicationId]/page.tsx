@@ -2,6 +2,7 @@ import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ApplicationStatus, UserRole } from "@/generated/prisma/enums";
+import { ApplicationTimeline } from "@/app/_components/application-timeline";
 import { GrantApplicationStateControl } from "@/app/_components/grant-application-state-control";
 import { GrantApplicationStatusControl } from "@/app/_components/grant-application-status-control";
 import {
@@ -10,6 +11,7 @@ import {
 import { CurrencyAmount } from "@/app/_components/currency-amount";
 import { ProgramOfficerAssignmentManager } from "@/app/_components/program-officer-assignment-manager";
 import { MAX_ACTIVE_REVIEWER_ASSIGNMENTS } from "@/lib/assignments/service";
+import { applicationTimelineService } from "@/lib/application-timeline/runtime";
 import { requirePageRole } from "@/lib/auth/page-auth";
 import { applicationService } from "@/lib/grant-applications/runtime";
 import { isApplicationId } from "@/lib/grant-applications/validation";
@@ -79,7 +81,12 @@ async function ApplicationDetailPageContent({
   if (!application) {
     notFound();
   }
-  const [completedReviews, reviewerUsers, activeReviewerAssignments] =
+  const [
+    completedReviews,
+    reviewerUsers,
+    activeReviewerAssignments,
+    timelinePage,
+  ] =
     await Promise.all([
       reviewService.listOwnedApplicationCompletedReviews(applicationId, user.id),
       prisma.user.findMany({
@@ -95,6 +102,7 @@ async function ApplicationDetailPageContent({
         where: { removedAt: null, completedAt: null },
         _count: { _all: true },
       }),
+      applicationTimelineService.getTimeline(user, applicationId, null),
     ]);
   if (!completedReviews) {
     notFound();
@@ -250,6 +258,11 @@ async function ApplicationDetailPageContent({
         maxActiveAssignments={MAX_ACTIVE_REVIEWER_ASSIGNMENTS}
         reviewers={reviewerOptions}
         minimumDueDate={minimumDueDateValue}
+      />
+
+      <ApplicationTimeline
+        applicationId={application.id}
+        initialPage={timelinePage}
       />
 
       <section

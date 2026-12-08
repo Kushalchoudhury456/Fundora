@@ -2,10 +2,14 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { UserRole } from "@/generated/prisma/enums";
+import { ApplicationTimeline } from "@/app/_components/application-timeline";
 import { formatApplicationDate } from "@/app/_components/grant-application-format";
 import { CurrencyAmount } from "@/app/_components/currency-amount";
 import { ReviewWorkspaceForm } from "@/app/_components/review-workspace-form";
 import { DashboardShell } from "@/app/_components/dashboard-shell";
+import { applicationTimelineService } from "@/lib/application-timeline/runtime";
+import { ApplicationTimelineAccessDeniedError } from "@/lib/application-timeline/service";
+import type { TimelinePage } from "@/lib/application-timeline/types";
 import { requirePageRole } from "@/lib/auth/page-auth";
 import { reviewService } from "@/lib/reviews/runtime";
 import { isReviewApplicationId } from "@/lib/reviews/validation";
@@ -44,6 +48,20 @@ async function ReviewerAssignmentContent({
   );
   if (!assignment) {
     notFound();
+  }
+
+  let timelinePage: TimelinePage;
+  try {
+    timelinePage = await applicationTimelineService.getTimeline(
+      user,
+      applicationId,
+      null,
+    );
+  } catch (error) {
+    if (error instanceof ApplicationTimelineAccessDeniedError) {
+      notFound();
+    }
+    throw error;
   }
 
   const application = assignment.application;
@@ -108,6 +126,11 @@ async function ReviewerAssignmentContent({
             </div>
           </dl>
         </section>
+
+        <ApplicationTimeline
+          applicationId={application.id}
+          initialPage={timelinePage}
+        />
 
         <ReviewWorkspaceForm
           applicationId={application.id}
