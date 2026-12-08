@@ -2,7 +2,8 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { UserRole } from "@/generated/prisma/enums";
-import { formatApplicationAmount, formatApplicationDate } from "@/app/_components/grant-application-format";
+import { formatApplicationDate } from "@/app/_components/grant-application-format";
+import { CurrencyAmount } from "@/app/_components/currency-amount";
 import { ReviewWorkspaceForm } from "@/app/_components/review-workspace-form";
 import { DashboardShell } from "@/app/_components/dashboard-shell";
 import { requirePageRole } from "@/lib/auth/page-auth";
@@ -91,10 +92,10 @@ async function ReviewerAssignmentContent({
             </div>
             <div className="border-b border-border py-4">
               <dt className="text-xs font-semibold uppercase tracking-wide text-muted">
-                Requested funding
+                Amount requested (USD)
               </dt>
               <dd className="mt-1.5 text-sm font-medium">
-                {formatApplicationAmount(application.amountRequested)}
+                <CurrencyAmount amount={application.amountRequested} />
               </dd>
             </div>
             <div className="border-b border-border py-4 md:col-span-2">

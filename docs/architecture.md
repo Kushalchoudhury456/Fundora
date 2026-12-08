@@ -2,7 +2,12 @@
 
 I have implemented Requirements 1–7, including authentication, application and review workflows,
 assignment management, bulk reviewer assignment, and completed-review CSV export. R1–R7 are
-implemented and verified; Requirements 8–10 remain future work. Accepted policies are recorded in
+implemented and verified. R8's Program Officer analytics backend and dashboard UI are implemented,
+and its dedicated development Neon integration test passed. I reviewed screenshots of the rendered
+Program Officer dashboard. In an authenticated Reviewer session, direct navigation to
+`/program-officer/analytics` redirected to Reviewer Overview instead of displaying the dashboard.
+This verifies that direct-access restriction for the tested Reviewer path, not every possible
+authorization scenario. R9–R10 remain future work. Accepted policies are recorded in
 [decisions.md](decisions.md).
 
 ## Current components
@@ -20,6 +25,55 @@ implemented and verified; Requirements 8–10 remain future work. Accepted polic
 - **R7 assignment and export:** Program Officers can assign up to five reviewers across eligible
   applications in a selected round, and download an owner-scoped CSV of completed reviews with an
   optional round filter.
+- **R8 dashboard analytics:** the Program Officer analytics page renders the authenticated user's
+  aggregate metrics server-side. The page role-checks the session and passes that authenticated
+  user to the server-only analytics runtime; the service applies the approved UTC windows and
+  metrics, and the repository executes a bounded set of owner-scoped aggregate queries. The browser
+  receives no database access or reviewer-private data.
+
+## R8: Program Officer dashboard analytics
+
+`/program-officer/analytics` is a server-rendered App Router page. The page uses
+`requirePageRole(UserRole.PROGRAM_OFFICER)`, then calls the server-only
+`getProgramOfficerDashboardAnalyticsForUser` runtime entry point with that authenticated user.
+The runtime delegates to `createDashboardAnalyticsService`, which enforces the Program Officer
+role, derives every owner scope from the authenticated user's ID, creates the approved UTC date
+windows, and calls the repository. The Prisma repository runs a fixed set of aggregate queries;
+it does not load application records for browser-side aggregation or issue per-round queries.
+The backend returns aggregate counts, status values, funding-round IDs/names, week-start dates, and
+the requested amount as a decimal string. Reviewer identities, review content, scores, contact
+details, and COI data are not returned.
+
+The page uses the shared `DashboardShell`, and only Program Officer navigation links to the route.
+The dashboard displays four KPI cards, non-archived status and funding-round breakdowns, and all
+eight chronological Monday-start decision buckets, identifying the current partial week. Amount
+formatting uses the shared USD currency formatter and exact decimal strings rather than converting
+amounts to JavaScript floating-point values. The amount `data` value and backend Decimal aggregation
+remain unchanged. Empty states retain zero-valued metrics and explain when a breakdown has no data.
+The route has a streamed loading skeleton and a generic retry error boundary that does not render
+exception details.
+
+## Funding currency presentation
+
+Fundora funding amounts are USD throughout the application; there is no currency selection or
+conversion. A shared formatter displays monetary values with the USD symbol, grouping, and two
+fractional digits while preserving decimal-string precision. Application forms identify USD and
+keep editable values as plain decimal strings with a visible dollar prefix. API and other
+machine-readable numeric values remain unformatted; the completed-review CSV does not include
+requested amounts.
+
+The focused currency/application/analytics tests reported 44 total, 41 passed, 0 failed, and
+3 skipped. The full `npm test` run reported 300 total, 280 passed, 0 failed, and 20 skipped with
+`FUNDORA_DATABASE_INTEGRATION=0`; `npx tsc --noEmit`, `npm run lint`, and `npm run build` passed.
+The dedicated R8 PostgreSQL integration test ran separately against the development Neon branch
+and reported 1 passed, 0 failed, 0 skipped. It exercised the actual analytics queries and
+cross-owner isolation in a rollback transaction, then verified no fixture applications remained.
+Screenshots reviewed for the Program Officer dashboard showed the four KPIs, status and
+funding-round breakdowns, and all eight weekly decision buckets. In an authenticated Reviewer
+session, navigating directly to `/program-officer/analytics` redirected to Reviewer Overview;
+the dashboard was not displayed. This verifies the tested Reviewer direct-access restriction only,
+not every possible role or authorization scenario. R8 implementation and dedicated live database
+verification are complete.
 
 ## R7: bulk assignment and completed-review export
 
@@ -106,7 +160,7 @@ check is not implemented in the schema; the partial unique index remains a custo
 | 5. Assignments, capacity and due dates | **Complete.** Backend services, owner-scoped Program Officer APIs, and the Program Officer assignment UI on the application detail page support creation/listing, due-date updates, and soft removal with transactional timeline events. The `DUE_DATE_CHANGED` migration is applied on the development Neon branch, and due-date update and persistence were verified in the browser. Live removal-concurrency verification passed on the disposable branch on December 8, 2026 (1 test, 1 passed, 0 failed, 0 skipped); I deleted that branch afterwards and verified in the Neon console that only the `production` and `development` branches remained. The manual DELETE request-body fix is committed and pushed in `d4196b7`. |
 | 6. Server-side search, filters, sorting and pagination | **Implemented and verified.** Program Officer application list: server-side search (organization name, contact email), status, funding-round and active/archived filters, and `page`/`pageSize` pagination with totals were already implemented under R2. R6 Step 1 added validated `sort` and `direction` query parameters. Allowlisted `sort` fields are `createdAt`, `submissionDate`, `amountRequested`, `organizationName` and `status`; `direction` is `asc` or `desc`. Defaults: `createdAt` descending, and when only `sort` is given each field's default direction (`createdAt`, `submissionDate`, `amountRequested` desc; `organizationName`, `status` asc). `buildApplicationOrderBy` in `src/lib/grant-applications/list-order.ts` maps the allowlist to a Prisma `orderBy` and always appends `id` ascending as a deterministic tie-breaker, so the database sorts and paginates. `status` sorts by PostgreSQL enum order (lifecycle order), and `organizationName` by database collation. The list UI preserves the sort in tabs, pagination links, filters and Clear. Reviewer active assignment list (R6 Step 2): `GET /api/reviewer/assignments` and `/reviewer/assignments` accept only `page`, `pageSize` (default 25, max 100), `search` (organization name, max 100 characters), `fundingRoundId`, `status` (`ASSIGNED` or `UNDER_REVIEW`), `sort` (`dueDate`, `assignedAt`, `organizationName`, `status`) and `direction`; unknown, repeated and invalid parameters, including `reviewerId`, return 400. The reviewer identity comes only from the authenticated session. `src/lib/reviews/assignment-list-query.ts` builds the Prisma `where` (that reviewer, not removed, not completed, application ASSIGNED/UNDER_REVIEW, no conflict declaration by that reviewer, plus search and filters) and an `orderBy` that always ends with `id` ascending (default `dueDate` ascending); the repository runs `findMany` with `skip`/`take`, `count` and the reviewer's funding-round options in one `$transaction`, so filtering, sorting and paging are in the database. The response adds `pagination` (page, pageSize, total, totalPages). `ReviewerAssignmentControls` preserves all parameters in its links. Empty `fundingRoundId` and `status` values submitted by the filter form are treated as omitted filters. The Completed Reviews page is unchanged. Verification: the Program Officer sorting and Reviewer assignment-list PostgreSQL integration tests each passed (1 passed, 0 failed, 0 skipped); I manually verified reviewer search, filters, combined filters, organization sorting and descending order in the browser; the latest full `npm test` reported 171 total, 170 passed, 0 failed, 1 skipped (the opt-in concurrent-removal race test), and `npx tsc --noEmit`, `npm run lint` and `npm run build` passed. Not separately verified: `%`/`_` handling in `contains`. **Status: complete.** |
 | 7. Bulk assignment and CSV export | **Complete and verified.** See the R7 workflow above for limits, independent pair transactions, safeguards, timeline events, owner-scoped CSV behavior, and verification evidence. |
-| 8. Dashboard analytics | Data fields support planned metrics; aggregation and dashboard UI are not implemented. |
+| 8. Dashboard analytics | **Implemented; dedicated live database verification passed.** The one-test development Neon integration run verified actual aggregates, cross-owner isolation, rollback, and fixture cleanup. Screenshots reviewed the dashboard's four KPIs, status and funding-round breakdowns, and eight weekly buckets. In an authenticated Reviewer session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This verifies that tested access restriction, not every possible role or authorization scenario. |
 | 9. Timeline and comments | The append-only trigger is in place; application and review/COI events are written transactionally. Comment workflows remain future work. |
 | 10. Overdue alerts and dismissal | Due-date revision and dismissal models exist; alert query, badge, UI, and end-to-end behavior are pending. |
 
@@ -140,4 +194,4 @@ the authenticated server-rendered application detail page because no reviewer-di
 service exists. Reviewer due dates were already displayed in reviewer assignment list and detail
 views. The `DUE_DATE_CHANGED` migration is applied on the development Neon branch, and live due-date
 update and persistence were verified in the browser.
-Live removal-concurrency verification was completed on December 8, 2026 by the opt-in test on the disposable `fundora-r5-concurrency-test` Neon branch (1 passed, 0 failed, 0 skipped); the test and its package script were committed and pushed in `2bb6b50 test(r5): verify concurrent assignment removal`. The separate manual DELETE request fix (the frontend now sends an explicit empty JSON object) and its related tests and documentation are committed and pushed in `d4196b7 fix(assignments): send empty JSON body on removal`. The R5 diagnostic commit `54af042` is pushed. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch needed to be deleted afterwards; I deleted it on December 8, 2026 and verified in the Neon console that only the `production` and `development` branches remained. R5 is complete; R6 is implemented and verified (see the requirement table); R7 is implemented and verified; Requirements 8–10 remain incomplete.
+Live removal-concurrency verification was completed on December 8, 2026 by the opt-in test on the disposable `fundora-r5-concurrency-test` Neon branch (1 passed, 0 failed, 0 skipped); the test and its package script were committed and pushed in `2bb6b50 test(r5): verify concurrent assignment removal`. The separate manual DELETE request fix (the frontend now sends an explicit empty JSON object) and its related tests and documentation are committed and pushed in `d4196b7 fix(assignments): send empty JSON body on removal`. The R5 diagnostic commit `54af042` is pushed. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch needed to be deleted afterwards; I deleted it on December 8, 2026 and verified in the Neon console that only the `production` and `development` branches remained. R5 is complete; R6 is implemented and verified (see the requirement table); R7 is implemented and verified; R8 implementation, dedicated live database verification, dashboard screenshot review, and the tested Reviewer direct-access restriction are complete. The Reviewer check verified that direct navigation to `/program-officer/analytics` redirected to Reviewer Overview; it does not establish that every role or authorization scenario has been tested. Requirements 9–10 remain incomplete.

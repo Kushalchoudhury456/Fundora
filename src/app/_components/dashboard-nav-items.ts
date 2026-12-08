@@ -59,7 +59,7 @@ export const dashboardNavigationItems: Record<
       key: "analytics",
       label: "Analytics",
       icon: "analytics",
-      comingSoon: true,
+      href: "/program-officer/analytics",
     },
   ],
   [UserRole.REVIEWER]: [

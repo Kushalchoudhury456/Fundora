@@ -10,9 +10,11 @@ decision is later reconsidered and reversed. The assignment's genuine-reversal r
 outstanding.
 
 **Status note:** Each decision's status distinguishes approval from implementation and verification.
-Requirements 1–3 are implemented; the COI notification migration is applied, and review workflow
-validation results are recorded in the engineering journal. Assignment management and Requirements
-4–10 remain future work unless an entry says otherwise.
+Requirements R1–R7 are complete. R8 implementation and dedicated live database verification are
+complete, and screenshots of the displayed dashboard were reviewed. In an authenticated Reviewer
+session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This
+verifies that tested direct-access restriction, not every possible role or authorization scenario.
+R9–R10 remain future work.
 
 ## Decision 1 — DEC-001 — Handling a conflict declared after assignment
 
@@ -464,6 +466,51 @@ validation results are recorded in the engineering journal. Assignment managemen
 - **Implications:** `status` sorts by PostgreSQL enum declaration order, not alphabetically, and
   `organizationName` follows the database collation. This applies to both lists.
 
+## Decision 20 — DEC-020 — Program Officer dashboard analytics
+
+- **Status:** Accepted; implementation and dedicated live database verification complete; dashboard display reviewed in screenshots; authenticated Reviewer direct-access attempt to `/program-officer/analytics` redirected to Reviewer Overview. This verifies the tested restriction only, not every role or authorization scenario.
+- **Decision date:** 2026-12-08
+- **Requirement / problem:** R8 requires Program Officer dashboard counts for open, overdue, and
+  decision-ready applications, requested amounts for the current month, status and funding-round
+  breakdowns, and weekly decisions over eight weeks.
+- **Chose:** Open counts include distinct, owner-scoped, non-archived applications in `SUBMITTED`,
+  `ASSIGNED`, or `UNDER_REVIEW`. Overdue counts include distinct owner-scoped applications with at
+  least one active assignment episode (`removedAt IS NULL AND completedAt IS NULL`) whose date-only
+  `dueDate` is before the current UTC calendar date; archived and decided applications remain
+  eligible. Decision-ready counts include only non-archived, owner-scoped `UNDER_REVIEW`
+  applications with at least three `COMPLETED` reviews, matching the existing review status and
+  lifecycle gate. Drafts do not count.
+- **Chose:** The current-month requested amount is the exact database sum of `amountRequested`
+  where owner-scoped `submissionDate` is in the UTC month range `[month start, next month start)`.
+  Archived and decided applications remain included. The service returns a fixed-decimal numeric
+  string without a currency symbol because this is the machine-readable backend contract. The
+  application-wide product currency is USD; presentation uses the shared USD formatter without
+  changing the returned Decimal string.
+- **Chose:** Status and funding-round breakdowns include owner-scoped, non-archived applications.
+  Status presentation contains every `ApplicationStatus`, including zero-count statuses. Funding
+  rounds use their schema IDs and names. `fundingRoundId` is required in the current schema, so no
+  null-round category is synthesized.
+- **Chose:** Weekly decisions use `decidedAt` and `DECIDED` status across eight consecutive
+  Monday-start UTC buckets, including the current partial week. The query interval is
+  `[first-week start, next-week start)`, and all eight buckets are returned with zeroes where
+  needed. Timeline events are not used to infer decisions.
+- **Security and architecture:** The server runtime requires an authenticated Program Officer and
+  derives the owner ID from that session. Every application aggregate is owner-scoped in the
+  database. Results contain aggregate counts, dates, status, round IDs/names and amount only; no
+  reviewer identities, review content, scores, emails, contact details or COI information. A
+  bounded set of aggregate queries avoids loading application rows or issuing per-round queries.
+  Prisma performs the amount sum and filtered funding-round relation counts; parameterized
+  PostgreSQL queries provide owner-scoped status groups, the completed-review threshold, and the
+  zero-filled UTC weekly series. I used SQL for status grouping because the installed generated
+  Prisma `groupBy` typing did not type-check this query shape without an unsafe cast. No schema or
+  migration change is needed.
+- **Rejected:** Client-supplied owner IDs, browser-side aggregation, reviewer analytics,
+  application-level review data, timeline-derived decision counts, local-time boundaries, and
+  unrequested date filters or outcome breakdowns.
+- **Implications:** The authenticated dashboard caller must use the server-only runtime entry
+  point. The amount is not a JavaScript floating-point value; the UI presents it as USD through
+  the shared exact-string formatter, while the backend contract remains unchanged.
+
 ## Decision status register
 
 The original five numbered prompts above are retained. The concrete decisions are recorded below;
@@ -490,6 +537,10 @@ Statuses distinguish approval from implementation and verification.
 | DEC-017 | Narrow in-app notifications for COI | Accepted; implemented and migration applied |
 | DEC-018 | Application-before-reviewer lock ordering | Accepted; R5 transaction contract |
 | DEC-019 | Allowlisted, deterministic list sorting | Accepted; implemented for the PO and Reviewer lists; unit-tested; PostgreSQL integration tests passed for both |
+| DEC-020 | Program Officer dashboard analytics | Accepted; implemented; dedicated development Neon integration test passed; dashboard screenshots reviewed; authenticated Reviewer direct navigation to `/program-officer/analytics` redirected to Reviewer Overview (tested path only) |
 
-Assignment management and Requirements 5–10 are still future work. No decision has actually been
+Requirements R1–R7 are complete. R8 implementation and dedicated live database verification are
+complete; visual dashboard screenshots were reviewed, and the tested authenticated Reviewer
+direct-access attempt redirected to Reviewer Overview. This does not claim that every role or
+authorization scenario was tested. R9–R10 remain future work. No decision has actually been
 reversed yet; the assignment's genuine-reversal requirement remains outstanding.

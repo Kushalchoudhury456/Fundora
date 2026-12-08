@@ -43,7 +43,7 @@ const EMPTY_VALUES: ApplicationFormValues = {
 const fieldLabels: Record<keyof ApplicationFormValues, string> = {
   organizationName: "Organization name",
   contactEmail: "Contact email",
-  amountRequested: "Requested funding",
+  amountRequested: "Amount requested (USD)",
   submissionDate: "Submission date",
   fundingRoundId: "Funding round",
 };
@@ -69,6 +69,51 @@ function getErrorMessage(value: unknown): string {
     return value.error;
   }
   return "We couldn't save the application. Please try again.";
+}
+
+export function AmountRequestedInput({
+  value,
+  error,
+}: {
+  value: string;
+  error?: string;
+}) {
+  return (
+    <div>
+      <label className="mb-2 block text-sm font-semibold" htmlFor="amountRequested">
+        {fieldLabels.amountRequested}
+      </label>
+      <div className="relative">
+        <span
+          aria-hidden="true"
+          className="absolute inset-y-0 left-4 flex items-center text-sm text-muted"
+        >
+          $
+        </span>
+        <input
+          aria-describedby={error ? "amountRequested-error" : undefined}
+          aria-invalid={Boolean(error)}
+          className="w-full rounded-xl border border-border bg-white py-3 pl-8 pr-4 text-sm outline-none transition focus:border-brand-primary focus:ring-4 focus:ring-brand-primary/10"
+          id="amountRequested"
+          inputMode="decimal"
+          maxLength={13}
+          name="amountRequested"
+          placeholder="25000.00"
+          required
+          type="text"
+          defaultValue={value}
+        />
+      </div>
+      {error ? (
+        <p className="mt-1.5 text-sm text-rose-700" id="amountRequested-error">
+          {error}
+        </p>
+      ) : null}
+      <p className="mt-1.5 text-xs text-muted">
+        Enter a positive amount in USD with up to two decimal places.
+      </p>
+    </div>
+  );
 }
 
 export function GrantApplicationForm({
@@ -189,36 +234,10 @@ export function GrantApplicationForm({
           {fieldError("contactEmail")}
         </div>
 
-        <div>
-          <label className="mb-2 block text-sm font-semibold" htmlFor="amountRequested">
-            {fieldLabels.amountRequested}
-          </label>
-          <div className="relative">
-            <span
-              aria-hidden="true"
-              className="absolute inset-y-0 left-4 flex items-center text-sm text-muted"
-            >
-              $
-            </span>
-            <input
-              aria-describedby={fieldErrors.amountRequested ? "amountRequested-error" : undefined}
-              aria-invalid={Boolean(fieldErrors.amountRequested)}
-              className="w-full rounded-xl border border-border bg-white py-3 pl-8 pr-4 text-sm outline-none transition focus:border-brand-primary focus:ring-4 focus:ring-brand-primary/10"
-              id="amountRequested"
-              inputMode="decimal"
-              maxLength={13}
-              name="amountRequested"
-              placeholder="25000.00"
-              required
-              type="text"
-              defaultValue={formValues.amountRequested}
-            />
-          </div>
-          {fieldError("amountRequested")}
-          <p className="mt-1.5 text-xs text-muted">
-            Enter a positive amount with up to two decimal places.
-          </p>
-        </div>
+        <AmountRequestedInput
+          error={fieldErrors.amountRequested}
+          value={formValues.amountRequested}
+        />
 
         <div>
           <label className="mb-2 block text-sm font-semibold" htmlFor="submissionDate">

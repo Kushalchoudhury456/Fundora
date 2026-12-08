@@ -13,9 +13,9 @@ import {
   type SortDirection,
 } from "@/lib/grant-applications/validation";
 import {
-  formatApplicationAmount,
   formatApplicationDate,
 } from "./grant-application-format";
+import { CurrencyAmount } from "./currency-amount";
 
 type GrantApplicationListProps = {
   result: ApplicationListResult;
@@ -29,7 +29,7 @@ type GrantApplicationListProps = {
 const sortLabels: Record<ApplicationSortField, string> = {
   createdAt: "Date created",
   submissionDate: "Submission date",
-  amountRequested: "Amount requested",
+  amountRequested: "Amount requested (USD)",
   organizationName: "Organization",
   status: "Status",
 };
@@ -114,9 +114,9 @@ function ApplicationCard({
       </div>
       <dl className="grid grid-cols-2 gap-4 text-sm">
         <div>
-          <dt className="text-muted">Requested</dt>
+          <dt className="text-muted">Requested (USD)</dt>
           <dd className="mt-1 font-semibold">
-            {formatApplicationAmount(application.amountRequested)}
+            <CurrencyAmount amount={application.amountRequested} />
           </dd>
         </div>
         <div>
@@ -344,7 +344,7 @@ export function GrantApplicationList({
                   <tr>
                     <th className="px-5 py-4 font-semibold" scope="col">Organization</th>
                     <th className="px-5 py-4 font-semibold" scope="col">Funding round</th>
-                    <th className="px-5 py-4 font-semibold" scope="col">Requested</th>
+                    <th className="px-5 py-4 font-semibold" scope="col">Requested (USD)</th>
                     <th className="px-5 py-4 font-semibold" scope="col">Submitted</th>
                     <th className="px-5 py-4 font-semibold" scope="col">Status</th>
                   </tr>
@@ -360,7 +360,7 @@ export function GrantApplicationList({
                       </td>
                       <td className="px-5 py-4">{application.fundingRound.name}</td>
                       <td className="whitespace-nowrap px-5 py-4 font-semibold">
-                        {formatApplicationAmount(application.amountRequested)}
+                        <CurrencyAmount amount={application.amountRequested} />
                       </td>
                       <td className="whitespace-nowrap px-5 py-4">
                         {formatApplicationDate(application.submissionDate)}

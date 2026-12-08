@@ -1,13 +1,13 @@
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ApplicationStatus, UserRole } from "@/generated/prisma/enums";
 import { GrantApplicationStateControl } from "@/app/_components/grant-application-state-control";
 import { GrantApplicationStatusControl } from "@/app/_components/grant-application-status-control";
 import {
-  formatApplicationAmount,
   formatApplicationDate,
 } from "@/app/_components/grant-application-format";
+import { CurrencyAmount } from "@/app/_components/currency-amount";
 import { ProgramOfficerAssignmentManager } from "@/app/_components/program-officer-assignment-manager";
 import { MAX_ACTIVE_REVIEWER_ASSIGNMENTS } from "@/lib/assignments/service";
 import { requirePageRole } from "@/lib/auth/page-auth";
@@ -29,7 +29,7 @@ function DetailField({
   value,
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
 }) {
   return (
     <div className="border-b border-border py-4 last:border-b-0">
@@ -195,8 +195,8 @@ async function ApplicationDetailPageContent({
           />
           <DetailField label="Contact email" value={application.contactEmail} />
           <DetailField
-            label="Requested funding"
-            value={formatApplicationAmount(application.amountRequested)}
+            label="Amount requested (USD)"
+            value={<CurrencyAmount amount={application.amountRequested} />}
           />
           <DetailField
             label="Submission date"

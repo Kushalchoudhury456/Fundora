@@ -39,6 +39,8 @@ ApplicationStatus` default `SUBMITTED`, nullable `archivedAt TIMESTAMPTZ`, `crea
 `decisionRationale`. The allowed lifecycle is `SUBMITTED → ASSIGNED → UNDER_REVIEW → DECIDED`.
 The shared server-side lifecycle service owns transitions and decision metadata; archiving remains
 an independent timestamp and does not change workflow status.
+`amountRequested` is denominated in USD by the application-wide product rule; the schema stores
+the exact numeric value without a currency column, and the application does not convert currencies.
 
 Relations: many-to-one round and owning PO; optional deciding PO; one-to-many assignment episodes,
 reviews, conflict declarations, and timeline events. Archive is a timestamp, not deletion.

@@ -30,7 +30,7 @@ Git, and GitHub.
 | R5 Reviewer assignments | Complete | **Final state (Dec 8):** R5 implementation, functional verification and concurrency verification are complete. The DELETE request-body fix is committed and pushed in `d4196b7 fix(assignments): send empty JSON body on removal`; the concurrency test and its package script are committed and pushed in `2bb6b50`; the disposable Neon branch `fundora-r5-concurrency-test` was deleted on December 8, 2026 and the Neon console showed only `production` and `development` remaining. The notes below are chronological and some describe earlier states. **Manual regression defect (Dec 8), fixed and browser-verified:** my first browser removal attempt failed with "This action does not accept assignment fields." and the assignment stayed Active. Cause: the UI sent DELETE with no body or content type, and the handler's empty-body check does not treat that as empty in the Next.js runtime. Fix: the frontend now sends an explicit empty JSON object with `Content-Type: application/json`; backend validation is unchanged and still rejects fields and non-JSON bodies. I added component and handler tests. Automated verification: focused handler and component tests 24 passed, 0 failed; `npm test` 158 total, 147 passed, 0 failed, 11 skipped (opt-in database tests); `npx tsc --noEmit`, `npm run lint` and `npm run build` passed. After the fix, browser removal succeeded: the assignment showed Removed, and after a refresh it remained Removed with its history and due date preserved. The Neon integration test passed and verified that COI removal preserves an incomplete review draft. I did not independently verify whether Amina's specific manually tested assignment had a pre-existing draft. The fix was uncommitted at that point (since committed and pushed in `d4196b7`). The temporary Neon branch `fundora-r5-concurrency-test` was deleted on December 8, 2026; I verified in the Neon console that only the `production` and `development` branches remained. Details below remain current except where this note applies. **Latest verified state (Dec 8):** R5 implementation and functional verification are complete. The development Neon branch has all migrations, including `DUE_DATE_CHANGED`, applied. The latest full regression run reported 150 tests passed, 0 failed, 0 skipped, including all four assignment Neon integration tests; `npx tsc --noEmit`, `npm run lint`, and `npm run build` passed after the diagnostic changes. The earlier due-date `PATCH` HTTP 500 came from empty `DATABASE_URL` and `DIRECT_URL` values in a new PowerShell session; I restored both from the development Neon connection string in that session and did not modify `.env`. Browser verification then showed that updating Ethan Chen's assignment due date from December 15 to December 16, 2026 succeeded, persisted after a page refresh, and increased the due-date revision from 1 to 2. The diagnostic-only logging change in `src/lib/assignments/handlers.ts` and `handlers.test.ts` is committed as `54af042` and pushed; all five R5 commits are on `origin/master`, and local `master` and `origin/master` were synchronized with a clean working tree immediately after that push. Removal-concurrency verification is complete: on December 8, 2026 I ran the opt-in test on the disposable branch `fundora-r5-concurrency-test` (parent `development`) and it reported 1 test, 1 passed, 0 failed, 0 skipped (about 10.96 s total). It confirmed separate PostgreSQL backends, observed B blocked by A on the application-row lock, A's removal succeeding, B rejecting with `AssignmentNotRemovableError`, the episode kept in history with `removedAt` set and `completedAt` null, and exactly one `REVIEWER_REMOVED` event with the expected actor, application and reason. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch needed to be deleted afterwards; I deleted it later on December 8, 2026 (now deleted, verified in the Neon console). The test and its `test:concurrency` package script were committed and pushed in `2bb6b50`. At that point the separate manual DELETE request-body fix, its tests and its related documentation were still uncommitted; they were later committed and pushed in `d4196b7`. R5 implementation and manual regression verification are complete. **Historical step notes (superseded by the latest state above):** Steps 1 and 2 are implemented, validated, committed, and pushed in `375fd1b` and `34781ca`. Step 3 due-date service, revision increment, append-only event, migration, and tests are committed locally as `5fc5261` but not pushed; the migration has not been applied to Neon. Step 4 backend removal service/repository and focused tests are committed locally as `e311402` but not pushed; it reuses `REVIEWER_REMOVED` and needs no migration. Step 3 historical `npm test` result remains 120 total, 119 passed, 0 failed, 1 skipped. Step 4 verification: focused assignment service tests 24 passed, 0 failed; `npm test` 128 total, 127 passed, 0 failed, 1 skipped. The Neon assignment-removal and timeline rollback integration test passed; the sole skipped test was the due-date rollback probe because the migration has not been applied. Step 5 APIs and tests are committed locally as `d6ad908` but not pushed; historical verification was 33 focused assignment service/handler tests passed and `npm test` 137 total, 136 passed, 0 failed, 1 skipped. Step 6 adds Program Officer assignment history, creation, due-date update, and confirmed removal controls to application details. Focused UI tests passed 9, 0 failed; the Step 6 `npm test` run (historical, not the latest) reported 146 total, 136 passed, 0 failed, and 10 skipped (opt-in Neon integration probes). TypeScript, ESLint, and production build passed. At Step 6, I had not run browser tests or live Neon verification and had not applied `DUE_DATE_CHANGED`; later Dec 8 verification is recorded above. |
 | R6 Search, filtering, sorting, and pagination | Complete (implemented and verified) | **Latest verified state (Dec 8):** Program Officer list: the existing server-side search, filters and pagination are retained, and R6 added allowlisted server-side sorting by `createdAt`, `submissionDate`, `amountRequested`, `organizationName` and `status` with deterministic `id` tie-breaking. Reviewer active assignment list: I implemented server-side search, funding-round and status filters, sorting by `dueDate`, `assignedAt`, `organizationName` and `status`, and pagination with totals. Reviewer identity comes from the authenticated session, not the query string, and the existing eligibility and COI restrictions remain enforced. Empty `fundingRoundId` and `status` form values are treated as omitted filters. Verification: I manually verified reviewer search, filters, combined filters, organization sorting and descending order in the browser. The Program Officer sorting PostgreSQL integration test passed (1 passed, 0 failed, 0 skipped) and the Reviewer assignment-list PostgreSQL integration test passed (1 passed, 0 failed, 0 skipped). The latest full `npm test` reported 171 total, 170 passed, 0 failed, 1 skipped (the skipped test is the opt-in concurrent-removal race test, not a failure); `npx tsc --noEmit`, `npm run lint` and `npm run build` passed. Not separately verified: `%`/`_` handling in `contains`. **Chronological notes (earlier stages, superseded by the latest state above):** After a read-only audit, I implemented Step 1 only: validated `sort`/`direction` for the Program Officer application list (allowlist `createdAt`, `submissionDate`, `amountRequested`, `organizationName`, `status`; default `createdAt` desc; `id` ascending tie-breaker; database-side ordering; UI controls and links preserve the sort). It is uncommitted. Verification I ran: focused validation/service/handler tests 42 total, 39 passed, 0 failed, 3 skipped; `npm test` 156 total, 145 passed, 0 failed, 11 skipped (skips are opt-in database tests); `npx tsc --noEmit`, `npm run lint` and `npm run build` passed. Limits: the service test's in-memory repository only simulates the sort, so the real Prisma ordering is checked only through the `buildApplicationOrderBy` unit test; At that point I had run no database-backed sort test. **Update:** I then added an opt-in, rolled-back PostgreSQL sort test (`src/lib/grant-applications/prisma-repository.integration.test.ts`, development-host guard, covers all five fields in both directions, `id` tie-breaks, `skip`/`take` pagination across ties, and a status filter). I have only run it without the flag (skipped); `npm test` 159 total, 147 passed, 0 failed, 12 skipped; tsc, lint and build passed. It has not been run against the database, so the real PostgreSQL ordering remains unverified. My first real run failed with a Prisma interactive-transaction timeout (5 s default, about 5.3 s reached) from the many sequential queries, so I adjusted the test harness only: one `createMany` for the fixtures and an explicit 30 s `timeout` (10 s `maxWait`) scoped to that test's transaction; assertions and the development-host guard are unchanged. After the adjustment: file without the flag skipped (1 skipped); `npm test` 159 total, 147 passed, 0 failed, 12 skipped; tsc, lint and build passed; I have not re-run it against the database. Pending: the wildcard-character handling check for `contains`; the `%`/`_` check remains open. (Update: the later Program Officer PostgreSQL run passed; see the latest verified state above.) **R6 Step 2 (Reviewer active assignment list):** I implemented server-side search by organization, funding-round and status filters, sorting by due date, assignment date, organization and status in both directions with an `id` tie-breaker, and bounded pagination with a total count, with controls that preserve the parameters. The reviewer identity comes only from the session, `reviewerId` in the query is rejected with 400, and the existing eligibility and COI exclusion rules are unchanged. I did not change R5 workflows, the Completed Reviews page, the schema or seed data. Verification I ran: `npm test` 168 total, 156 passed, 0 failed, 12 skipped; `npx tsc --noEmit`, `npm run lint` and `npm run build` passed; `git diff --check` clean. Not done: a database-backed reviewer-list test and browser testing; the service test's in-memory repository only simulates filtering and sorting. Uncommitted. **Form fix:** a review found that the filter form submits empty `fundingRoundId` and `status` for "All", which my parser rejected; the parser now treats both empty values as omitted filters while still rejecting invalid non-empty, repeated and unknown parameters. Re-run: focused tests 22 passed; `npm test` 170 total, 158 passed, 0 failed, 12 skipped; tsc, lint and build passed; `git diff --check` clean. No browser verification. **PostgreSQL test:** I added an opt-in, rolled-back reviewer-list test (`src/lib/reviews/assignment-list.integration.test.ts`, development-host guard on `DATABASE_URL` and `DIRECT_URL`, test-local 90 s timeout) that runs the repository's real query builders through the transaction client; I extracted `buildReviewerAssignmentListQueries` and `toReviewerAssignmentPage` for this without changing behaviour. Implementation done; unit tests passed; browser verification not done; **PostgreSQL verification not done** (I have only run it without the flag, where it is skipped). Checks after adding it: `npm test` 171 total, 158 passed, 0 failed, 13 skipped; tsc, lint and build passed; `git diff --check` clean. |
 | R7 Bulk assignment and CSV export | Complete | Bulk assignment and completed-review CSV export are implemented and verified. Final evidence is recorded below. |
-| R8 Dashboard analytics | Not started | Planned for Day 4. |
+| R8 Dashboard analytics | Implemented; live database, dashboard display, and tested Reviewer direct-access restriction verified | I implemented the owner-scoped analytics backend and dashboard. The corrected dedicated development Neon integration test passed (1 passed, 0 failed, 0 skipped), including actual queries, cross-owner isolation, rollback, and fixture-cleanup verification. Screenshots reviewed the four KPIs, status and funding-round breakdowns, and eight weekly decision buckets. In an authenticated Reviewer session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This verifies that tested access restriction, not every possible role or authorization scenario. |
 | R9 Append-only timeline and comments | Partial | Append-only events exist for implemented workflows; the full R9 timeline and comments scope remains pending. |
 | R10 Overdue alerts | Not started | Planned for Day 4. |
 
@@ -64,4 +64,107 @@ round. The full available `npm test` run reported 269 tests total, 250 passed, 0
 skipped because database integration was not enabled in that shell; the skipped tests mean the full
 suite did not run all Neon integration tests. `npm run build` succeeded and listed the bulk
 assignment API, completed-review export API, and Program Officer applications page. R7 is complete;
-R8–R10 remain pending.
+R8 backend work is recorded below; R9–R10 remain pending.
+
+## R8 backend analytics milestone — December 8, 2026
+
+I implemented the server-side Program Officer analytics service and Prisma repository using the
+approved metric definitions. The queries scope application data to the authenticated Program
+Officer, return aggregate-only data, preserve Decimal precision for the requested-amount sum, and
+provide all eight Monday-start UTC decision weeks. I added focused service and mocked-repository
+tests and registered both test files in `package.json`. The R8 decision semantics and this prompt's
+purpose are recorded in `docs/decisions.md` and `docs/copilot-prompts.md`.
+
+Verification: the focused analytics tests reported 15 passed, 0 failed, 0 skipped. The complete
+`npm test` run reported 287 total, 268 passed, 0 failed, and 19 skipped opt-in Neon integration
+tests; no database integration tests ran. `npx tsc --noEmit`, `npm run lint`, and `npm run build`
+all passed. I did not access the database, modify the schema or migrations, or change `.env` or
+`prisma/seed.ts`. R8 remained in progress pending the dashboard UI milestone recorded below.
+
+## R8 Program Officer analytics dashboard milestone — December 8, 2026
+
+I added `/program-officer/analytics` as a server-rendered Program Officer page. It uses
+`requirePageRole(UserRole.PROGRAM_OFFICER)` and passes the authenticated user to the existing
+server-only analytics runtime; the service and owner-scoped aggregate repository remain responsible
+for all metric calculations. The page uses the shared dashboard shell and displays the four
+approved KPIs, status and funding-round breakdowns, and eight chronologically ordered decision
+weeks, labeling the current partial week. Amount formatting now uses the shared USD currency
+formatter while preserving exact backend decimal strings without floating-point conversion. I added accessible
+loading, empty, and generic retry error states and enabled the Analytics link for Program Officers
+only. I added component and navigation tests and registered the component test in `package.json`.
+
+Verification: focused frontend/navigation tests passed (6 passed, 0 failed, 0 skipped). The full
+`npm test` run reported 292 total, 273 passed, 0 failed, and 19 skipped opt-in Neon integration
+tests; no database integration tests ran. `npx tsc --noEmit`, `npm run lint`, and `npm run build`
+passed, and the build registered `/program-officer/analytics`. I did not perform live database or
+browser verification, change the approved metric definitions, access a database, modify schema or
+migrations, or change `.env` or `prisma/seed.ts`. R8 remains in progress pending live database and
+browser verification.
+
+## R8 PostgreSQL integration test authored — December 8, 2026
+
+I authored `src/lib/dashboard-analytics/prisma-repository.integration.test.ts` and registered it
+in the existing `npm test` file list. The opt-in test follows the existing development-host guard
+and creates all fixtures through the real repository queries using one Prisma interactive
+transaction; a sentinel exception rolls the transaction back, and a follow-up read asserts that
+the fixture applications were not persisted. The fixture assertions cover all seven approved
+metrics, UTC month and week boundaries, exact Decimal summation, overdue episode states and
+de-duplication, completed-review thresholds and exclusions, and cross-owner isolation.
+
+At the end of the initial authoring step, this test had not been executed. I did not connect to
+PostgreSQL, run tests, modify application records, change the development-host allowlist, or alter
+`.env`, seed data, schema, or migrations. Live database verification remained pending.
+
+## R8 positive-amount fixture correction — December 8, 2026
+
+The user reported that the first development-Neon integration attempt failed during fixture
+insertion with `grant_applications_amount_requested_positive_check`. I inspected the Prisma model
+(`Decimal(12, 2)`) and migration (`CHECK ("amountRequested" > 0)`) and corrected all 12 `"0.00"`
+fixture amounts to `"0.01"`; no constraint, query, or approved metric definition was changed.
+
+The expected owner-scoped current-month Decimal total is now `"1.10"`: the prior positive
+month-included fixture amounts total `"1.00"`, and ten one-cent fixtures belonging to that owner
+add `"0.10"`. The two one-cent fixtures belonging to the other owner remain excluded. The
+user-reported database attempt failed before aggregate assertions. At the end of this fixture
+correction step, I had not rerun the integration test or connected to PostgreSQL; the later
+successful live run is recorded in the final verification entry below. Post-change verification at
+that stage: focused analytics unit tests reported 15 passed, 0 failed, 0 skipped;
+`npx tsc --noEmit` and targeted ESLint passed.
+
+## Application-wide USD presentation — December 8, 2026
+
+I audited the application's requested-amount displays and added one shared, exact-string USD
+formatter. Application list cards and tables, Program Officer and Reviewer application details,
+and the analytics KPI now show the dollar symbol, thousands separators, and two decimal places.
+The analytics `<data>` value and backend Decimal aggregation remain unchanged. The shared
+create/edit form labels the amount as USD and retains its raw decimal-text input and visible `$`
+prefix. The API continues to return machine-readable decimal strings; the completed-review CSV
+does not contain requested amounts.
+
+I added formatter, rendered amount, application-list, and editable amount-field tests. The focused
+currency, application, and analytics command reported 44 total, 41 passed, 0 failed, and 3 skipped
+opt-in database tests. The full `npm test` run reported 300 total, 280 passed, 0 failed, and 20
+skipped opt-in database tests; I explicitly set `FUNDORA_DATABASE_INTEGRATION=0`, so that run did
+not connect to PostgreSQL. `npx tsc --noEmit`, `npm run lint`, and `npm run build` all passed.
+I did not change database storage, API amount representations, or Decimal aggregation.
+
+## R8 final verification — December 8, 2026
+
+I reran the dedicated R8 PostgreSQL integration test after correcting its positive-amount fixtures.
+It ran against the development Neon branch and reported 1 test, 1 passed, 0 failed, 0 skipped. It
+exercised the real analytics queries and cross-owner isolation, rolled back its fixture transaction,
+and verified that no fixture applications remained.
+
+I reviewed browser screenshots of the Program Officer analytics dashboard. They showed the four
+KPIs, application-status breakdown, funding-round breakdown, and eight weekly decision buckets.
+I also tested access in an authenticated Reviewer session: navigating directly to
+`/program-officer/analytics` redirected to Reviewer Overview, and the Program Officer dashboard
+was not displayed. This verifies the tested Reviewer direct-access restriction only; it does not
+establish that every possible role or authorization scenario has been tested.
+
+Following the USD presentation changes, focused currency/application/analytics tests reported
+44 total, 41 passed, 0 failed, and 3 skipped. The full `npm test` run reported 300 total, 280
+passed, 0 failed, and 20 skipped with `FUNDORA_DATABASE_INTEGRATION=0`. Separately, the dedicated
+R8 live database test passed as above. `npx tsc --noEmit`, `npm run lint`, and `npm run build`
+passed. The confirmed application-wide currency is USD; the shared formatter changes presentation
+only, leaving database Decimal values and machine-readable API strings unchanged.
