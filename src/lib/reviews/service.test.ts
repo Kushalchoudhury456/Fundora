@@ -16,7 +16,11 @@ import {
   ReviewAlreadyCompletedError,
   ReviewAssignmentNotFoundError,
   ReviewConflictAccessError,
+  ReviewExportProgramOfficerRequiredError,
+  ReviewExportTooLargeError,
+  MAX_EXPORT_ROWS,
   type AssignmentRecord,
+  type CompletedReviewExportRow,
   type CompletedReviewForOwner,
   type ProgramOfficerNotification,
   type ReviewApplication,
@@ -30,7 +34,7 @@ import type {
   ReviewDraftInput,
   ReviewerAssignmentListQuery,
 } from "./validation";
-import { parseReviewerAssignmentListQuery } from "./validation";
+import { parseReviewerAssignmentListQuery, ReviewInputValidationError } from "./validation";
 
 function listQuery(
   overrides: Partial<ReviewerAssignmentListQuery> = {},
@@ -117,12 +121,47 @@ function createReview(
   };
 }
 
+type ExportFixture = {
+  ownerId: string;
+  fundingRoundId: string;
+  status: ReviewStatus;
+  row: CompletedReviewExportRow;
+};
+
+const roundA = "00000000-0000-4000-8000-0000000000a1";
+const roundB = "00000000-0000-4000-8000-0000000000b2";
+
+function exportFixture(
+  index: number,
+  overrides: Partial<ExportFixture> = {},
+): ExportFixture {
+  return {
+    ownerId,
+    fundingRoundId: roundA,
+    status: ReviewStatus.COMPLETED,
+    row: {
+      applicationId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+      organizationName: `Organization ${index}`,
+      fundingRoundName: "Round A",
+      reviewerName: "Reviewer One",
+      impactScore: 4,
+      feasibilityScore: 3,
+      budgetJustificationScore: 5,
+      comments: "Solid proposal.",
+      completedAt: "2026-12-07T11:30:00.000Z",
+    },
+    ...overrides,
+  };
+}
+
 function createMemoryRepository(options: {
   assignments?: AssignmentRecord[];
   reviews?: ReviewRecord[];
   conflicts?: string[];
   failTimeline?: boolean;
   failNotification?: boolean;
+  exportFixtures?: ExportFixture[];
+  activeProgramOfficers?: string[];
 } = {}) {
   type MemoryState = {
     assignments: AssignmentRecord[];
@@ -139,6 +178,11 @@ function createMemoryRepository(options: {
     notifications: [],
   };
   const lockOrder: string[] = [];
+  const exportCalls: Array<{
+    programOfficerId: string;
+    fundingRoundId?: string;
+    limit: number;
+  }> = [];
   let nextRecord = 1;
   const notificationFailures = options.failNotification ?? false;
   const timelineFailures = options.failTimeline ?? false;
@@ -268,6 +312,24 @@ function createMemoryRepository(options: {
           completedAt: review.completedAt,
           reviewerName: `Reviewer ${review.reviewerId}`,
         }));
+    },
+    async isActiveProgramOfficer(programOfficerId) {
+      return (options.activeProgramOfficers ?? [ownerId]).includes(
+        programOfficerId,
+      );
+    },
+    async listCompletedReviewsForExport(programOfficerId, exportOptions) {
+      exportCalls.push({ programOfficerId, ...exportOptions });
+      return (options.exportFixtures ?? [])
+        .filter(
+          (fixture) =>
+            fixture.status === ReviewStatus.COMPLETED &&
+            fixture.ownerId === programOfficerId &&
+            (!exportOptions.fundingRoundId ||
+              fixture.fundingRoundId === exportOptions.fundingRoundId),
+        )
+        .slice(0, exportOptions.limit)
+        .map((fixture) => clone(fixture.row));
     },
     async listProgramOfficerNotifications(programOfficerId) {
       return clone(
@@ -463,6 +525,7 @@ function createMemoryRepository(options: {
   return {
     repository,
     lockOrder,
+    exportCalls,
     get state() {
       return clone(state);
     },
@@ -532,6 +595,54 @@ test("completion updates the review and assignment atomically and prevents edits
     activeService.completeReview(reviewerId, applicationId, completedInput),
     ReviewAlreadyCompletedError,
   );
+});
+
+test("a DRAFT survives removal and is resumed and completed under a new assignment episode", async () => {
+  const draft = createReview({ comments: "Started before removal.", impactScore: 3 });
+  const removed = createAssignment({
+    id: "00000000-0000-4000-8000-000000000050",
+    removedAt: "2026-12-05T10:00:00.000Z",
+  });
+  const reassigned = createAssignment({
+    id: "00000000-0000-4000-8000-000000000051",
+  });
+
+  // After removal alone, the reviewer has no active episode and cannot edit the draft.
+  const afterRemoval = createMemoryRepository({
+    assignments: [removed],
+    reviews: [draft],
+  });
+  await assert.rejects(
+    createReviewService(afterRemoval.repository).saveDraft(
+      reviewerId,
+      applicationId,
+      draftInput,
+    ),
+    ReviewAssignmentNotFoundError,
+  );
+  assert.deepEqual(afterRemoval.state.reviews, [draft]);
+
+  // Once the same reviewer holds a new active episode, the existing row is reused.
+  const memory = createMemoryRepository({
+    assignments: [removed, reassigned],
+    reviews: [draft],
+  });
+  const service = createReviewService(memory.repository);
+  const saved = await service.saveDraft(reviewerId, applicationId, draftInput);
+  assert.equal(saved.id, draft.id);
+  assert.equal(saved.status, ReviewStatus.DRAFT);
+
+  const completed = await service.completeReview(
+    reviewerId,
+    applicationId,
+    completedInput,
+  );
+  const state = memory.state;
+  assert.equal(completed.id, draft.id);
+  assert.equal(completed.status, ReviewStatus.COMPLETED);
+  assert.equal(state.reviews.length, 1);
+  assert.equal(state.assignments.find((a) => a.id === removed.id)?.completedAt, null);
+  assert.ok(state.assignments.find((a) => a.id === reassigned.id)?.completedAt);
 });
 
 test("rolls completion back when the assignment episode cannot be completed", async () => {
@@ -717,6 +828,106 @@ test("Program Officers see completed reviews only for applications they own", as
   assert.equal(owned?.length, 1);
   assert.equal(owned?.[0].reviewerName, `Reviewer ${reviewerId}`);
   assert.equal(notOwned, null);
+});
+
+test("export requires an active Program Officer and reads nothing otherwise", async () => {
+  const memory = createMemoryRepository({
+    exportFixtures: [exportFixture(1)],
+  });
+  const service = createReviewService(memory.repository);
+
+  const rows = await service.exportCompletedReviews(ownerId);
+  assert.equal(rows.length, 1);
+
+  for (const unknownId of [otherOwnerId, reviewerId, "not-a-uuid"]) {
+    await assert.rejects(
+      service.exportCompletedReviews(unknownId),
+      ReviewExportProgramOfficerRequiredError,
+    );
+  }
+  assert.equal(memory.exportCalls.length, 1);
+});
+
+test("export is scoped to the session owner and excludes drafts", async () => {
+  const memory = createMemoryRepository({
+    exportFixtures: [
+      exportFixture(1),
+      exportFixture(2, { status: ReviewStatus.DRAFT }),
+      exportFixture(3, { ownerId: otherOwnerId }),
+    ],
+    activeProgramOfficers: [ownerId, otherOwnerId],
+  });
+  const service = createReviewService(memory.repository);
+
+  const rows = await service.exportCompletedReviews(ownerId);
+  assert.deepEqual(
+    rows.map((row) => row.organizationName),
+    ["Organization 1"],
+  );
+  assert.equal(memory.exportCalls[0].programOfficerId, ownerId);
+});
+
+test("export applies an optional funding-round filter", async () => {
+  const memory = createMemoryRepository({
+    exportFixtures: [
+      exportFixture(1),
+      exportFixture(2, { fundingRoundId: roundB }),
+    ],
+  });
+  const service = createReviewService(memory.repository);
+
+  assert.equal((await service.exportCompletedReviews(ownerId)).length, 2);
+  const filtered = await service.exportCompletedReviews(ownerId, roundB);
+  assert.deepEqual(
+    filtered.map((row) => row.organizationName),
+    ["Organization 2"],
+  );
+  assert.equal(memory.exportCalls[1].fundingRoundId, roundB);
+});
+
+test("export rejects an invalid funding-round ID before querying", async () => {
+  const memory = createMemoryRepository({ exportFixtures: [exportFixture(1)] });
+  const service = createReviewService(memory.repository);
+
+  for (const invalid of ["", "abc", "00000000-0000-4000-8000-00000000000g"]) {
+    await assert.rejects(
+      service.exportCompletedReviews(ownerId, invalid),
+      (error: unknown) =>
+        error instanceof ReviewInputValidationError &&
+        "fundingRoundId" in error.fieldErrors,
+    );
+  }
+  assert.equal(memory.exportCalls.length, 0);
+});
+
+test("export returns an empty list when there is nothing to export", async () => {
+  const memory = createMemoryRepository();
+  const rows = await createReviewService(memory.repository).exportCompletedReviews(
+    ownerId,
+  );
+  assert.deepEqual(rows, []);
+});
+
+test("export accepts exactly 5000 rows and rejects 5001 without truncating", async () => {
+  const fixtures = (count: number) =>
+    Array.from({ length: count }, (_, index) => exportFixture(index + 1));
+
+  const atLimit = createMemoryRepository({
+    exportFixtures: fixtures(MAX_EXPORT_ROWS),
+  });
+  const accepted = await createReviewService(
+    atLimit.repository,
+  ).exportCompletedReviews(ownerId);
+  assert.equal(accepted.length, MAX_EXPORT_ROWS);
+  assert.equal(atLimit.exportCalls[0].limit, MAX_EXPORT_ROWS + 1);
+
+  const overLimit = createMemoryRepository({
+    exportFixtures: fixtures(MAX_EXPORT_ROWS + 1),
+  });
+  await assert.rejects(
+    createReviewService(overLimit.repository).exportCompletedReviews(ownerId),
+    ReviewExportTooLargeError,
+  );
 });
 
 test("Program Officer notifications are owner-scoped and can be marked read", async () => {

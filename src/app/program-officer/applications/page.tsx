@@ -1,6 +1,10 @@
 import { Suspense } from "react";
 import { UserRole } from "@/generated/prisma/enums";
 import { GrantApplicationList } from "@/app/_components/grant-application-list";
+import { ProgramOfficerBulkAssignmentPanel } from "@/app/_components/program-officer-bulk-assignment-panel";
+import { ProgramOfficerCompletedReviewExport } from "@/app/_components/program-officer-completed-review-export";
+import { assignmentService } from "@/lib/assignments/runtime";
+import { MAX_ACTIVE_REVIEWER_ASSIGNMENTS } from "@/lib/assignments/service";
 import { requirePageRole } from "@/lib/auth/page-auth";
 import { applicationService } from "@/lib/grant-applications/runtime";
 import {
@@ -62,14 +66,32 @@ async function ApplicationsPageContent({
     filterError = "Some filters are invalid.";
   }
 
-  const [result, fundingRounds] = await Promise.all([
+  const showBulkPanel = query.view !== "archived";
+  const [result, fundingRounds, reviewerOptions] = await Promise.all([
     applicationService.listApplications(user.id, query),
     applicationService.listFundingRounds(),
+    showBulkPanel ? assignmentService.listReviewerOptions(user.id) : null,
   ]);
+
+  const minimumDueDate = new Date();
+  minimumDueDate.setUTCDate(minimumDueDate.getUTCDate() + 1);
 
   return (
     <GrantApplicationList
+      bulkAssignmentPanel={
+        reviewerOptions ? (
+          <ProgramOfficerBulkAssignmentPanel
+            fundingRounds={fundingRounds}
+            maxActiveAssignments={MAX_ACTIVE_REVIEWER_ASSIGNMENTS}
+            minimumDueDate={minimumDueDate.toISOString().slice(0, 10)}
+            reviewers={reviewerOptions}
+          />
+        ) : undefined
+      }
       filterError={filterError}
+      exportPanel={
+        <ProgramOfficerCompletedReviewExport fundingRounds={fundingRounds} />
+      }
       fundingRounds={fundingRounds}
       query={query}
       result={result}

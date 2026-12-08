@@ -1,11 +1,12 @@
 import "server-only";
 
-import { ApplicationStatus, ReviewStatus } from "@/generated/prisma/enums";
+import { ApplicationStatus, ReviewStatus, UserRole } from "@/generated/prisma/enums";
 import { Prisma } from "@/generated/prisma/client";
 import { createApplicationTransaction } from "@/lib/grant-applications/prisma-repository";
 import { prisma } from "@/lib/prisma";
 import type {
   AssignmentRecord,
+  CompletedReviewExportRow,
   ProgramOfficerNotification,
   ReviewApplication,
   ReviewRecord,
@@ -21,6 +22,7 @@ import {
   buildReviewerAssignmentWhere,
   buildReviewerEligibleAssignmentWhere,
 } from "./assignment-list-query";
+import { buildCompletedReviewExportQuery } from "./export-query";
 
 const reviewSelect = {
   id: true,
@@ -380,6 +382,39 @@ export function toReviewerAssignmentPage(
   };
 }
 
+export async function findCompletedReviewsForExport(
+  client: Prisma.TransactionClient | typeof prisma,
+  programOfficerId: string,
+  fundingRoundId: string | undefined,
+  limit: number,
+): Promise<CompletedReviewExportRow[]> {
+  const reviews = await client.review.findMany(
+    buildCompletedReviewExportQuery(programOfficerId, fundingRoundId, limit),
+  );
+  return reviews.map((review) => ({
+    applicationId: review.application.id,
+    organizationName: review.application.organizationName,
+    fundingRoundName: review.application.fundingRound.name,
+    reviewerName: review.reviewer.displayName,
+    impactScore: review.impactScore,
+    feasibilityScore: review.feasibilityScore,
+    budgetJustificationScore: review.budgetJustificationScore,
+    comments: review.comments,
+    completedAt: review.completedAt?.toISOString() ?? null,
+  }));
+}
+
+export async function isActiveProgramOfficerAccount(
+  client: Prisma.TransactionClient | typeof prisma,
+  userId: string,
+): Promise<boolean> {
+  const user = await client.user.findFirst({
+    where: { id: userId, role: UserRole.PROGRAM_OFFICER, disabledAt: null },
+    select: { id: true },
+  });
+  return user !== null;
+}
+
 export const reviewRepository: ReviewRepository = {
   async listReviewerAssignments(reviewerId, query) {
     const queries = buildReviewerAssignmentListQueries(prisma, reviewerId, query);
@@ -469,6 +504,19 @@ export const reviewRepository: ReviewRepository = {
       completedAt: review.completedAt?.toISOString() ?? null,
       reviewerName: review.reviewer.displayName,
     }));
+  },
+
+  async listCompletedReviewsForExport(programOfficerId, options) {
+    return findCompletedReviewsForExport(
+      prisma,
+      programOfficerId,
+      options.fundingRoundId,
+      options.limit,
+    );
+  },
+
+  async isActiveProgramOfficer(programOfficerId) {
+    return isActiveProgramOfficerAccount(prisma, programOfficerId);
   },
 
   async listProgramOfficerNotifications(programOfficerId) {

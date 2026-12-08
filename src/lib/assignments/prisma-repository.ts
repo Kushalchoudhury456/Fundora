@@ -10,12 +10,15 @@ import type {
   AssignmentRemovalData,
   AssignmentRemovalTimelineEvent,
   AssignmentRecord,
-  AssignmentRepository,
   AssignmentTimelineEvent,
   AssignmentTransaction,
   AssignmentUser,
   OwnedAssignmentDueDateRecord,
+  ReviewerOption,
 } from "./service";
+import { ASSIGNABLE_APPLICATION_STATUSES } from "./service";
+import { UserRole } from "@/generated/prisma/enums";
+import type { BulkAssignmentRepository } from "./bulk-service";
 
 const assignmentSelect = {
   id: true,
@@ -135,6 +138,13 @@ export function createAssignmentTransaction(
       });
       return assignment !== null;
     },
+    async hasCompletedReview(applicationId, reviewerId) {
+      const review = await transaction.review.findFirst({
+        where: { applicationId, reviewerId, status: "COMPLETED" },
+        select: { id: true },
+      });
+      return review !== null;
+    },
     async countActiveAssignments(reviewerId) {
       return transaction.reviewerAssignmentEpisode.count({
         where: {
@@ -242,7 +252,67 @@ export function createAssignmentTransaction(
   };
 }
 
-export const assignmentRepository: AssignmentRepository = {
+export async function listEligibleRoundApplicationIds(
+  client: Prisma.TransactionClient | typeof prisma,
+  programOfficerId: string,
+  fundingRoundId: string,
+  limit: number,
+): Promise<string[]> {
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new RangeError("limit must be a positive integer.");
+  }
+  const applications = await client.grantApplication.findMany({
+    where: {
+      ownerId: programOfficerId,
+      fundingRoundId,
+      archivedAt: null,
+      status: { in: [...ASSIGNABLE_APPLICATION_STATUSES] },
+    },
+    select: { id: true },
+    orderBy: { id: "asc" },
+    take: limit,
+  });
+  return applications.map((application) => application.id);
+}
+
+export async function listActiveReviewerOptions(
+  client: Prisma.TransactionClient | typeof prisma,
+): Promise<ReviewerOption[]> {
+  // One query: the active-episode count is a filtered relation aggregate.
+  const reviewers = await client.user.findMany({
+    where: { role: UserRole.REVIEWER, disabledAt: null },
+    select: {
+      id: true,
+      displayName: true,
+      _count: {
+        select: {
+          assignedEpisodes: { where: { removedAt: null, completedAt: null } },
+        },
+      },
+    },
+    orderBy: [{ displayName: "asc" }, { id: "asc" }],
+  });
+  return reviewers.map((reviewer) => ({
+    id: reviewer.id,
+    displayName: reviewer.displayName,
+    activeAssignmentCount: reviewer._count.assignedEpisodes,
+  }));
+}
+
+export const assignmentRepository: BulkAssignmentRepository = {
+  listActiveReviewerOptions() {
+    return listActiveReviewerOptions(prisma);
+  },
+
+  listEligibleRoundApplicationIds(programOfficerId, fundingRoundId, limit) {
+    return listEligibleRoundApplicationIds(
+      prisma,
+      programOfficerId,
+      fundingRoundId,
+      limit,
+    );
+  },
+
   async findUser(id) {
     const user = await prisma.user.findUnique({
       where: { id },

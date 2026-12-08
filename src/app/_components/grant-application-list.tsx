@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { ApplicationStatus } from "@/generated/prisma/enums";
 import type {
   ApplicationListResult,
@@ -21,6 +22,8 @@ type GrantApplicationListProps = {
   fundingRounds: FundingRoundOption[];
   query: ApplicationListQuery;
   filterError?: string;
+  bulkAssignmentPanel?: ReactNode;
+  exportPanel?: ReactNode;
 };
 
 const sortLabels: Record<ApplicationSortField, string> = {
@@ -136,6 +139,8 @@ export function GrantApplicationList({
   fundingRounds,
   query,
   filterError,
+  bulkAssignmentPanel,
+  exportPanel,
 }: GrantApplicationListProps) {
   const { pagination } = result;
   const hasApplications = result.applications.length > 0;
@@ -305,6 +310,10 @@ export function GrantApplicationList({
           {filterError} Showing the active applications without those filters.
         </p>
       ) : null}
+
+      {query.view === "archived" ? null : bulkAssignmentPanel}
+
+      {exportPanel}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm text-muted">

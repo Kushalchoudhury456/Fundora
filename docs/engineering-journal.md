@@ -4,6 +4,28 @@ This journal records actual project progress and the engineering ideas learned a
 It is not a daily log; entries are added when there is a concrete design, implementation, or
 debugging lesson to preserve.
 
+## R7: bounded bulk assignment and safe CSV export
+
+Bulk assignment reuses the single-assignment domain safeguards rather than creating a parallel
+eligibility policy. The API derives the Program Officer from the session and asks the repository
+for eligible applications in the selected round; the caller never supplies application IDs.
+Limits of 50 applications and five reviewers bound the operation to 250 pairs. Processing each
+pair sequentially in its own transaction lets a refusal remain local to that pair while successful
+assignments and their `REVIEWER_ASSIGNED` timeline events commit atomically.
+
+The completed-review export uses database ownership scoping and a single bounded query. Requesting
+5,001 rows for a 5,000-row cap distinguishes a complete export from an overflow without silently
+truncating it. Archived applications are intentionally included, while only completed reviews and
+the required report fields are selected. CSV formula-injection defense belongs in the reusable
+serializer: unsafe text is prefixed, but numeric scores are handled as numbers. The export omits
+reviewer email and applicant contact information.
+
+I verified the targeted Neon bulk-eligibility and export queries separately, verified all-round
+and selected-round downloads in the browser, and ran the complete available test suite (269 total,
+250 passed, 0 failed, 19 skipped because database integration was disabled in that shell). The
+production build succeeded. The skipped tests are not evidence that all Neon integration tests
+passed.
+
 ## From workflow requirements to data model
 
 The assignment is a workflow, not just application CRUD. An application can be assigned, reviewed,

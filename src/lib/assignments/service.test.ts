@@ -26,6 +26,7 @@ import {
   DuplicateActiveAssignmentError,
   ProgramOfficerRequiredError,
   ReviewerAssignmentCapacityError,
+  ReviewerAlreadyReviewedError,
   ReviewerNotEligibleError,
   type AssignmentDueDateTimelineEvent,
   type AssignmentRecord,
@@ -35,6 +36,11 @@ import {
   type AssignmentTransaction,
   type AssignmentUser,
 } from "./service";
+import {
+  BulkAssignmentTooLargeError,
+  createBulkAssignmentService,
+  type BulkAssignmentRepository,
+} from "./bulk-service";
 
 const programOfficerId = "00000000-0000-4000-8000-000000000010";
 const otherProgramOfficerId = "00000000-0000-4000-8000-000000000011";
@@ -138,11 +144,22 @@ function createMemoryRepository(options: {
   failDueDateTimeline?: boolean;
   failRemovalTimeline?: boolean;
   returnNullOnRemoval?: boolean;
+  reviews?: Array<{
+    applicationId: string;
+    reviewerId: string;
+    status: ReviewStatus;
+  }>;
+  failTimelineForApplication?: string;
 } = {}) {
   type State = {
     applications: StoredApplication[];
     users: AssignmentUser[];
     assignments: FixtureAssignment[];
+    reviews: Array<{
+      applicationId: string;
+      reviewerId: string;
+      status: ReviewStatus;
+    }>;
     conflicts: string[];
     statusEvents: ApplicationTimelineEvent[];
     assignmentEvents: AssignmentTimelineEvent[];
@@ -158,6 +175,7 @@ function createMemoryRepository(options: {
       createUser(disabledReviewerId, UserRole.REVIEWER, "2026-12-01T00:00:00Z"),
     ],
     assignments: options.assignments ?? [],
+    reviews: options.reviews ?? [],
     conflicts: options.conflicts ?? [],
     statusEvents: [],
     assignmentEvents: [],
@@ -167,6 +185,7 @@ function createMemoryRepository(options: {
   const lockOrder: string[] = [];
   const reviewerLocks = new Map<string, Promise<void>>();
   let nextAssignmentId = 1;
+  let transactionCount = 0;
   let failAssignmentTimeline = options.failAssignmentTimeline ?? false;
   let failDueDateTimeline = options.failDueDateTimeline ?? false;
   let failRemovalTimeline = options.failRemovalTimeline ?? false;
@@ -192,7 +211,45 @@ function createMemoryRepository(options: {
     };
   }
 
-  const repository: AssignmentRepository = {
+  const repository: BulkAssignmentRepository = {
+    async listActiveReviewerOptions() {
+      return state.users
+        .filter(
+          (user) => user.role === UserRole.REVIEWER && user.disabledAt === null,
+        )
+        .map((user) => ({
+          id: user.id,
+          displayName: user.displayName,
+          activeAssignmentCount: state.assignments.filter(
+            (assignment) =>
+              assignment.reviewerId === user.id &&
+              assignment.removedAt === null &&
+              assignment.completedAt === null,
+          ).length,
+        }))
+        .sort(
+          (a, b) =>
+            (a.displayName < b.displayName ? -1 : a.displayName > b.displayName ? 1 : 0) ||
+            (a.id < b.id ? -1 : 1),
+        );
+    },
+    async listEligibleRoundApplicationIds(ownerId, roundId, limit) {
+      // Deliberately unsorted (descending) so tests prove the service orders it.
+      return state.applications
+        .filter(
+          (candidate) =>
+            candidate.ownerId === ownerId &&
+            candidate.record.fundingRoundId === roundId &&
+            candidate.record.archivedAt === null &&
+            (candidate.record.status === ApplicationStatus.SUBMITTED ||
+              candidate.record.status === ApplicationStatus.ASSIGNED ||
+              candidate.record.status === ApplicationStatus.UNDER_REVIEW),
+        )
+        .map((candidate) => candidate.record.id)
+        .sort()
+        .reverse()
+        .slice(0, limit);
+    },
     async findUser(id) {
       const user = state.users.find((candidate) => candidate.id === id);
       return user ? clone(user) : null;
@@ -216,6 +273,7 @@ function createMemoryRepository(options: {
       work: (transaction: AssignmentTransaction) => Promise<T>,
     ): Promise<T> {
       const working = clone(state);
+      transactionCount += 1;
       const releases: Array<() => void> = [];
       try {
         const transaction: AssignmentTransaction = {
@@ -295,6 +353,14 @@ function createMemoryRepository(options: {
           async hasConflictDeclaration(appId, id) {
             return working.conflicts.includes(`${appId}:${id}`);
           },
+          async hasCompletedReview(appId, id) {
+            return working.reviews.some(
+              (review) =>
+                review.applicationId === appId &&
+                review.reviewerId === id &&
+                review.status === ReviewStatus.COMPLETED,
+            );
+          },
           async hasActiveAssignment(appId, id) {
             return working.assignments.some(
               (assignment) =>
@@ -366,7 +432,10 @@ function createMemoryRepository(options: {
             return clone(assignment);
           },
           async createAssignmentTimelineEvent(event) {
-            if (failAssignmentTimeline) {
+            if (
+              failAssignmentTimeline ||
+              event.applicationId === options.failTimelineForApplication
+            ) {
               throw new Error("Timeline unavailable.");
             }
             working.assignmentEvents.push(clone(event));
@@ -403,6 +472,9 @@ function createMemoryRepository(options: {
     },
     get lockOrder() {
       return [...lockOrder];
+    },
+    get transactionCount() {
+      return transactionCount;
     },
     setFailAssignmentTimeline(value: boolean) {
       failAssignmentTimeline = value;
@@ -765,6 +837,95 @@ test("lists complete assignment history only for an active owning Program Office
   await assert.rejects(
     assignmentService.listApplicationAssignments(reviewerId, applicationId),
     ProgramOfficerRequiredError,
+  );
+});
+
+const reviewerOptionIds = [
+  "00000000-0000-4000-8000-0000000000a1",
+  "00000000-0000-4000-8000-0000000000a2",
+  "00000000-0000-4000-8000-0000000000a3",
+  "00000000-0000-4000-8000-0000000000a4",
+];
+
+test("lists active reviewer options with only id, name and active assignment count", async () => {
+  const [first, second, third, disabled] = reviewerOptionIds;
+  const named = (id: string, displayName: string, disabledAt: string | null = null) => ({
+    ...createUser(id, UserRole.REVIEWER, disabledAt),
+    displayName,
+  });
+  const memory = createMemoryRepository({
+    users: [
+      createUser(programOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(otherProgramOfficerId, UserRole.PROGRAM_OFFICER),
+      named(third, "Zed"),
+      named(second, "Alex"),
+      named(first, "Alex"),
+      named(disabled, "Disabled", "2026-12-01T00:00:00Z"),
+    ],
+    assignments: [
+      createAssignment({ id: "a1", reviewerId: first, applicationId }),
+      createAssignment({ id: "a2", reviewerId: first, applicationId: otherApplicationId }),
+      createAssignment({ id: "a3", reviewerId: first, removedAt: "2026-12-02T00:00:00Z" }),
+      createAssignment({ id: "a4", reviewerId: first, completedAt: "2026-12-02T00:00:00Z" }),
+      createAssignment({ id: "a5", reviewerId: disabled }),
+    ],
+  });
+
+  const options = await service(memory.repository).listReviewerOptions(
+    programOfficerId,
+  );
+
+  assert.deepEqual(options, [
+    { id: first, displayName: "Alex", activeAssignmentCount: 2 },
+    { id: second, displayName: "Alex", activeAssignmentCount: 0 },
+    { id: third, displayName: "Zed", activeAssignmentCount: 0 },
+  ]);
+  for (const option of options) {
+    assert.deepEqual(Object.keys(option).sort(), [
+      "activeAssignmentCount",
+      "displayName",
+      "id",
+    ]);
+  }
+});
+
+test("reviewer options are an empty list when no active reviewers exist", async () => {
+  const memory = createMemoryRepository({
+    users: [
+      createUser(programOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(disabledReviewerId, UserRole.REVIEWER, "2026-12-01T00:00:00Z"),
+    ],
+  });
+  assert.deepEqual(
+    await service(memory.repository).listReviewerOptions(programOfficerId),
+    [],
+  );
+});
+
+test("reviewer options reject inactive, wrong-role, unknown and malformed Program Officers", async () => {
+  const memory = createMemoryRepository({
+    users: [
+      createUser(programOfficerId, UserRole.PROGRAM_OFFICER, "2026-12-01T00:00:00Z"),
+      createUser(otherProgramOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(reviewerId, UserRole.REVIEWER),
+    ],
+  });
+  const assignmentService = service(memory.repository);
+
+  for (const actor of [
+    programOfficerId,
+    reviewerId,
+    "00000000-0000-4000-8000-0000000000ff",
+  ]) {
+    await assert.rejects(
+      assignmentService.listReviewerOptions(actor),
+      ProgramOfficerRequiredError,
+    );
+  }
+  await assert.rejects(assignmentService.listReviewerOptions("not-a-uuid"));
+  assert.equal(
+    (await assignmentService.listReviewerOptions(otherProgramOfficerId)).length,
+    1,
   );
 });
 
@@ -1215,4 +1376,440 @@ test("serializes concurrent removal attempts and preserves one audit event", asy
     AssignmentNotRemovableError,
   );
   assert.equal(memory.state.removalEvents.length, 1);
+});
+
+test("rejects single assignment for a reviewer who already completed a review", async () => {
+  for (const withHistory of [false, true]) {
+    const memory = createMemoryRepository({
+      applications: [createApplication({ status: ApplicationStatus.SUBMITTED })],
+      reviews: [{ applicationId, reviewerId, status: ReviewStatus.COMPLETED }],
+      assignments: withHistory
+        ? [createAssignment({ applicationId, reviewerId, completedAt: "2026-12-06T00:00:00Z" })]
+        : [],
+    });
+    await assert.rejects(
+      service(memory.repository).createAssignment(
+        programOfficerId,
+        applicationId,
+        createInput(),
+      ),
+      ReviewerAlreadyReviewedError,
+    );
+    const state = memory.state;
+    assert.equal(state.applications[0].record.status, ApplicationStatus.SUBMITTED);
+    assert.equal(state.assignmentEvents.length, 0);
+    assert.equal(state.statusEvents.length, 0);
+  }
+});
+
+test("allows reassignment after removal when the reviewer only has a DRAFT review", async () => {
+  const memory = createMemoryRepository({
+    reviews: [{ applicationId, reviewerId, status: ReviewStatus.DRAFT }],
+    assignments: [
+      createAssignment({
+        id: "removed-episode",
+        applicationId,
+        reviewerId,
+        removedAt: "2026-12-06T00:00:00Z",
+      }),
+    ],
+  });
+  const created = await service(memory.repository).createAssignment(
+    programOfficerId,
+    applicationId,
+    createInput(),
+  );
+  const state = memory.state;
+
+  assert.notEqual(created.id, "removed-episode");
+  assert.equal(created.removedAt, null);
+  assert.equal(state.assignments.length, 2);
+  assert.equal(state.assignmentEvents.length, 1);
+  // The draft row is left untouched for the review service to resume.
+  assert.deepEqual(state.reviews, [
+    { applicationId, reviewerId, status: ReviewStatus.DRAFT },
+  ]);
+});
+
+const bulkRoundId = "00000000-0000-4000-8000-000000000040";
+const bulkApp = (n: number) =>
+  `00000000-0000-4000-8000-${String(100000 + n).padStart(12, "0")}`;
+const bulkReviewer = (n: number) =>
+  `00000000-0000-4000-8000-${String(200 + n).padStart(12, "0")}`;
+
+function bulkUsers(reviewerCount: number, disabled: number[] = []) {
+  return [
+    createUser(programOfficerId, UserRole.PROGRAM_OFFICER),
+    createUser(otherProgramOfficerId, UserRole.PROGRAM_OFFICER),
+    ...Array.from({ length: reviewerCount }, (_, index) =>
+      createUser(
+        bulkReviewer(index + 1),
+        UserRole.REVIEWER,
+        disabled.includes(index + 1) ? "2026-12-01T00:00:00Z" : null,
+      ),
+    ),
+  ];
+}
+
+function bulkApps(count: number, status: ApplicationStatus = ApplicationStatus.SUBMITTED) {
+  return Array.from({ length: count }, (_, index) =>
+    createApplication({ id: bulkApp(index + 1), status }),
+  );
+}
+
+function bulkService(
+  repository: BulkAssignmentRepository,
+  reported: unknown[] = [],
+) {
+  return createBulkAssignmentService(repository, {
+    now,
+    reportUnexpectedError: (operation, error) => {
+      reported.push({ operation, error });
+    },
+  });
+}
+
+function bulkInput(reviewerIds: string[]) {
+  return { fundingRoundId: bulkRoundId, reviewerIds, dueDate };
+}
+
+test("bulk assigns every application and reviewer pair with one transaction each", async () => {
+  const memory = createMemoryRepository({
+    applications: [
+      ...bulkApps(2),
+      createApplication({ id: bulkApp(3), status: ApplicationStatus.ASSIGNED }),
+    ],
+    users: bulkUsers(2),
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput([bulkReviewer(1), bulkReviewer(2)]),
+  );
+  const state = memory.state;
+
+  assert.deepEqual(result.summary, { assigned: 6, refused: 0 });
+  assert.equal(result.applicationCount, 3);
+  assert.equal(memory.transactionCount, 6);
+  assert.equal(state.assignments.length, 6);
+  assert.equal(state.assignmentEvents.length, 6);
+  assert.ok(
+    state.assignmentEvents.every(
+      (event) => event.eventType === TimelineEventType.REVIEWER_ASSIGNED,
+    ),
+  );
+  // One SUBMITTED -> ASSIGNED transition per submitted application, not per pair.
+  assert.equal(state.statusEvents.length, 2);
+  assert.ok(
+    state.applications.every(
+      (app) => app.record.status === ApplicationStatus.ASSIGNED,
+    ),
+  );
+  for (const entry of result.results) {
+    assert.equal(entry.outcome, "assigned");
+    assert.ok(state.assignments.some((a) => a.id === (entry as { assignmentId: string }).assignmentId));
+  }
+});
+
+test("processes pairs in deterministic order with application-then-reviewer locks", async () => {
+  const memory = createMemoryRepository({
+    applications: bulkApps(2, ApplicationStatus.ASSIGNED),
+    users: bulkUsers(2),
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput([bulkReviewer(2), bulkReviewer(1)]),
+  );
+
+  assert.deepEqual(
+    result.results.map((r) => `${r.applicationId}|${r.reviewerId}`),
+    [
+      `${bulkApp(1)}|${bulkReviewer(1)}`,
+      `${bulkApp(1)}|${bulkReviewer(2)}`,
+      `${bulkApp(2)}|${bulkReviewer(1)}`,
+      `${bulkApp(2)}|${bulkReviewer(2)}`,
+    ],
+  );
+  assert.deepEqual(
+    memory.lockOrder,
+    result.results.flatMap((r) => [
+      `application:${r.applicationId}`,
+      `reviewer:${r.reviewerId}`,
+    ]),
+  );
+});
+
+test("accepts exactly 50 eligible applications and enforces capacity across the batch", async () => {
+  const reviewers = [1, 2, 3, 4, 5].map(bulkReviewer);
+  const memory = createMemoryRepository({
+    applications: bulkApps(50, ApplicationStatus.ASSIGNED),
+    users: bulkUsers(5),
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput(reviewers),
+  );
+
+  assert.equal(result.applicationCount, 50);
+  assert.equal(result.results.length, 250);
+  assert.deepEqual(result.summary, { assigned: 25, refused: 225 });
+  for (const reviewer of reviewers) {
+    assert.equal(
+      memory.state.assignments.filter((a) => a.reviewerId === reviewer).length,
+      5,
+    );
+  }
+  // The first five applications (sorted) win the slots; the rest are capacity refusals.
+  assert.ok(
+    result.results.every((r) =>
+      r.applicationId <= bulkApp(5)
+        ? r.outcome === "assigned"
+        : r.outcome === "refused" && r.reason === "capacity",
+    ),
+  );
+});
+
+test("rejects more than 50 eligible applications before assigning anything", async () => {
+  const memory = createMemoryRepository({
+    applications: bulkApps(51),
+    users: bulkUsers(1),
+  });
+  await assert.rejects(
+    bulkService(memory.repository).bulkAssign(
+      programOfficerId,
+      bulkInput([bulkReviewer(1)]),
+    ),
+    BulkAssignmentTooLargeError,
+  );
+  assert.equal(memory.transactionCount, 0);
+  assert.equal(memory.state.assignments.length, 0);
+  assert.equal(memory.state.statusEvents.length, 0);
+});
+
+test("returns an empty result when no eligible applications exist", async () => {
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({ id: bulkApp(1), status: ApplicationStatus.DECIDED }),
+      createApplication({ id: bulkApp(2), archivedAt: "2026-12-02T00:00:00Z" }),
+      createApplication({ id: bulkApp(3), ownerId: otherProgramOfficerId }),
+    ],
+    users: bulkUsers(1),
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput([bulkReviewer(1)]),
+  );
+  assert.deepEqual(result.results, []);
+  assert.deepEqual(result.summary, { assigned: 0, refused: 0 });
+  assert.equal(result.applicationCount, 0);
+  assert.equal(memory.transactionCount, 0);
+});
+
+test("refuses conflict, duplicate, inactive, prior-review and capacity pairs with safe reasons only", async () => {
+  const [conflicted, duplicate, inactive, reviewed, full] = [1, 2, 3, 4, 5].map(bulkReviewer);
+  const free = bulkReviewer(6);
+  // Reviewer 5 already holds five active slots on other applications.
+  const memory = createMemoryRepository({
+    applications: [
+      ...bulkApps(1),
+      createApplication({ id: bulkApp(90), status: ApplicationStatus.ASSIGNED }),
+    ],
+    users: bulkUsers(6, [3]),
+    conflicts: [`${bulkApp(1)}:${conflicted}`],
+    assignments: [
+      createAssignment({ id: "dup", applicationId: bulkApp(1), reviewerId: duplicate }),
+      ...[1, 2, 3, 4, 5].map((n) =>
+        createAssignment({ id: `full-${n}`, applicationId: bulkApp(90 + n), reviewerId: full }),
+      ),
+    ],
+    reviews: [
+      { applicationId: bulkApp(1), reviewerId: reviewed, status: ReviewStatus.COMPLETED },
+    ],
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    // The SUBMITTED application is listed together with an ASSIGNED one.
+    bulkInput([conflicted, duplicate, inactive, reviewed, full]),
+  );
+  const freeResult = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput([free]),
+  );
+  result.results.push(...freeResult.results);
+  const first = result.results.filter((r) => r.applicationId === bulkApp(1));
+  const reason = (id: string) => {
+    const entry = first.find((r) => r.reviewerId === id);
+    return entry?.outcome === "refused" ? entry.reason : entry?.outcome;
+  };
+
+  assert.equal(reason(conflicted), "conflict");
+  assert.equal(reason(duplicate), "duplicate");
+  assert.equal(reason(inactive), "reviewer_ineligible");
+  assert.equal(reason(reviewed), "already_reviewed");
+  assert.equal(reason(full), "capacity");
+  assert.equal(reason(free), "assigned");
+  for (const entry of result.results.filter((r) => r.outcome === "refused")) {
+    assert.deepEqual(Object.keys(entry).sort(), ["applicationId", "outcome", "reason", "reviewerId"]);
+  }
+  // The refused pairs left no partial state for the refused reviewers.
+  assert.equal(
+    memory.state.assignmentEvents.filter((e) => e.applicationId === bulkApp(1)).length,
+    1,
+  );
+});
+
+test("bulk assignment refuses a COMPLETED review but assigns a reviewer with only a DRAFT", async () => {
+  const completed = bulkReviewer(1);
+  const draft = bulkReviewer(2);
+  const memory = createMemoryRepository({
+    applications: bulkApps(1, ApplicationStatus.ASSIGNED),
+    users: bulkUsers(2),
+    reviews: [
+      { applicationId: bulkApp(1), reviewerId: completed, status: ReviewStatus.COMPLETED },
+      { applicationId: bulkApp(1), reviewerId: draft, status: ReviewStatus.DRAFT },
+    ],
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput([completed, draft]),
+  );
+
+  assert.deepEqual(
+    result.results.map((r) => (r.outcome === "refused" ? r.reason : r.outcome)),
+    ["already_reviewed", "assigned"],
+  );
+  assert.deepEqual(memory.state.assignments.map((a) => a.reviewerId), [draft]);
+});
+
+test("a refusal rolls back only its own pair, including the SUBMITTED transition", async () => {
+  const memory = createMemoryRepository({
+    applications: bulkApps(1),
+    users: bulkUsers(1),
+    conflicts: [`${bulkApp(1)}:${bulkReviewer(1)}`],
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput([bulkReviewer(1)]),
+  );
+  const state = memory.state;
+  assert.deepEqual(result.summary, { assigned: 0, refused: 1 });
+  assert.equal(state.applications[0].record.status, ApplicationStatus.SUBMITTED);
+  assert.equal(state.statusEvents.length, 0);
+  assert.equal(state.assignments.length, 0);
+});
+
+test("refuses pairs whose application became non-assignable, archived or unowned after listing", async () => {
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({ id: bulkApp(1), status: ApplicationStatus.ASSIGNED }),
+      createApplication({ id: bulkApp(2), status: ApplicationStatus.DECIDED }),
+      createApplication({ id: bulkApp(3), archivedAt: "2026-12-02T00:00:00Z" }),
+      createApplication({ id: bulkApp(4), ownerId: otherProgramOfficerId }),
+    ],
+    users: bulkUsers(1),
+  });
+  // Simulates state changing between the eligibility listing and the pair transaction.
+  const stale: BulkAssignmentRepository = {
+    ...memory.repository,
+    listEligibleRoundApplicationIds: async () => [1, 2, 3, 4].map(bulkApp),
+  };
+  const result = await bulkService(stale).bulkAssign(
+    programOfficerId,
+    bulkInput([bulkReviewer(1)]),
+  );
+  assert.deepEqual(
+    result.results.map((r) => (r.outcome === "refused" ? r.reason : r.outcome)),
+    ["assigned", "not_assignable", "not_assignable", "application_not_found"],
+  );
+  assert.equal(memory.state.assignments.length, 1);
+});
+
+test("capacity reached during the batch refuses later applications only", async () => {
+  const memory = createMemoryRepository({
+    applications: bulkApps(4, ApplicationStatus.ASSIGNED),
+    users: bulkUsers(1),
+    assignments: [1, 2, 3].map((n) =>
+      createAssignment({ id: `held-${n}`, applicationId: bulkApp(80 + n), reviewerId: bulkReviewer(1) }),
+    ),
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput([bulkReviewer(1)]),
+  );
+  assert.deepEqual(
+    result.results.map((r) => (r.outcome === "refused" ? r.reason : r.outcome)),
+    ["assigned", "assigned", "capacity", "capacity"],
+  );
+  assert.deepEqual(result.summary, { assigned: 2, refused: 2 });
+});
+
+test("an unexpected failure in one pair is sanitized, reported and does not stop other pairs", async () => {
+  const memory = createMemoryRepository({
+    applications: bulkApps(3),
+    users: bulkUsers(1),
+    failTimelineForApplication: bulkApp(2),
+  });
+  const reported: Array<{ operation: string; error: unknown }> = [];
+  const result = await bulkService(memory.repository, reported).bulkAssign(
+    programOfficerId,
+    bulkInput([bulkReviewer(1)]),
+  );
+  const state = memory.state;
+
+  assert.deepEqual(
+    result.results.map((r) => (r.outcome === "refused" ? r.reason : r.outcome)),
+    ["assigned", "unexpected_error", "assigned"],
+  );
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0].operation, "bulkAssign");
+  assert.ok(!JSON.stringify(result).includes("Timeline unavailable"));
+  // The failed pair's assignment and status transition were rolled back.
+  const failed = state.applications.find((a) => a.record.id === bulkApp(2));
+  assert.equal(failed?.record.status, ApplicationStatus.SUBMITTED);
+  assert.equal(state.assignments.length, 2);
+});
+
+test("bulk assignment requires an active Program Officer and valid input", async () => {
+  const memory = createMemoryRepository({
+    applications: bulkApps(1),
+    users: [
+      createUser(programOfficerId, UserRole.PROGRAM_OFFICER, "2026-12-01T00:00:00Z"),
+      createUser(bulkReviewer(1), UserRole.REVIEWER),
+    ],
+  });
+  const bulk = bulkService(memory.repository);
+  await assert.rejects(
+    bulk.bulkAssign(programOfficerId, bulkInput([bulkReviewer(1)])),
+    ProgramOfficerRequiredError,
+  );
+  await assert.rejects(
+    bulk.bulkAssign(bulkReviewer(1), bulkInput([bulkReviewer(1)])),
+    ProgramOfficerRequiredError,
+  );
+  await assert.rejects(
+    bulk.bulkAssign(programOfficerId, {
+      ...bulkInput([bulkReviewer(1)]),
+      applicationIds: [bulkApp(1)],
+    }),
+  );
+  assert.equal(memory.transactionCount, 0);
+});
+
+test("bulk assignment ignores applications owned by another Program Officer", async () => {
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({ id: bulkApp(1), status: ApplicationStatus.ASSIGNED }),
+      createApplication({
+        id: bulkApp(2),
+        status: ApplicationStatus.ASSIGNED,
+        ownerId: otherProgramOfficerId,
+      }),
+    ],
+    users: bulkUsers(1),
+  });
+  const result = await bulkService(memory.repository).bulkAssign(
+    programOfficerId,
+    bulkInput([bulkReviewer(1)]),
+  );
+  assert.deepEqual(result.results.map((r) => r.applicationId), [bulkApp(1)]);
+  assert.equal(memory.state.assignments.length, 1);
 });

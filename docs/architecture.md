@@ -1,10 +1,9 @@
 # Architecture and implementation status
 
-I have implemented Requirements 1–4, including authentication, Program Officer application
-management, reviewer workflows, COI handling, and the strict application status lifecycle. R5 is
-partially implemented: assignment services, APIs, and Program Officer assignment management on
-application details are in place. R5 verification remains incomplete, and Requirements 6–10 remain
-future work. Accepted policies are recorded in [decisions.md](decisions.md).
+I have implemented Requirements 1–7, including authentication, application and review workflows,
+assignment management, bulk reviewer assignment, and completed-review CSV export. R1–R7 are
+implemented and verified; Requirements 8–10 remain future work. Accepted policies are recorded in
+[decisions.md](decisions.md).
 
 ## Current components
 
@@ -18,6 +17,38 @@ future work. Accepted policies are recorded in [decisions.md](decisions.md).
   the migration history up to date.
 - **Browser:** the shared dashboard provides application management, reviewer review forms,
   completed reviews, a Program Officer notification section, and an owner-facing status control.
+- **R7 assignment and export:** Program Officers can assign up to five reviewers across eligible
+  applications in a selected round, and download an owner-scoped CSV of completed reviews with an
+  optional round filter.
+
+## R7: bulk assignment and completed-review export
+
+The authenticated Program Officer bulk-assignment API is `POST /api/applications/bulk-assignments`.
+The server derives the officer identity from the session and discovers eligible applications from
+the selected funding round; the client does not submit application IDs or an officer ID. A request
+can include at most 50 eligible applications and five reviewers, for at most 250 application/reviewer
+pair attempts. The service processes each pair in its own sequential transaction, returning an
+independent assigned or refused outcome so one pair's refusal does not roll back other pairs.
+
+Each pair uses the existing ownership, assignable-status, active-reviewer, COI, duplicate,
+completed-review, and five-active-assignment checks. Successful assignments append one
+`REVIEWER_ASSIGNED` event transactionally with the assignment. The applications page presents the
+bulk panel independently of search, sorting, and pagination; it is hidden in the archived view.
+
+The completed-review download is `GET /api/program-officer/completed-reviews/export`. It scopes
+reviews through the authenticated officer's application ownership, includes archived applications,
+returns completed reviews only, and accepts an optional `fundingRoundId`. The export is capped at
+5,000 rows; the service requests one extra row and the handler rejects overflow with HTTP 422 rather
+than silently truncating. The CSV serializer quotes and escapes fields, emits UTF-8 BOM and CRLF,
+and prefixes unsafe text cells to mitigate spreadsheet formula injection while preserving numeric
+scores. Reviewer email and applicant contact information are not selected or exported.
+
+R7 verification: the separate targeted Neon bulk-eligibility and completed-review export
+integration tests passed. Browser verification succeeded for exports across all rounds and for a
+selected funding round. The full available `npm test` run reported 269 tests: 250 passed, 0 failed,
+and 19 skipped because database integration was not enabled in that shell; this does not mean all
+Neon integration tests passed. `npm run build` succeeded and registered both R7 API routes and the
+Program Officer applications page.
 
 ## Target request flow: assigning a reviewer
 
@@ -74,7 +105,7 @@ check is not implemented in the schema; the partial unique index remains a custo
 | 4. Status lifecycle and three-review gate | Owner-scoped status API, centralized transition policy, application-row locking, decision metadata, timeline events, three-review gate, and Program Officer controls are implemented and tested. No migration was needed. |
 | 5. Assignments, capacity and due dates | **Complete.** Backend services, owner-scoped Program Officer APIs, and the Program Officer assignment UI on the application detail page support creation/listing, due-date updates, and soft removal with transactional timeline events. The `DUE_DATE_CHANGED` migration is applied on the development Neon branch, and due-date update and persistence were verified in the browser. Live removal-concurrency verification passed on the disposable branch on December 8, 2026 (1 test, 1 passed, 0 failed, 0 skipped); I deleted that branch afterwards and verified in the Neon console that only the `production` and `development` branches remained. The manual DELETE request-body fix is committed and pushed in `d4196b7`. |
 | 6. Server-side search, filters, sorting and pagination | **Implemented and verified.** Program Officer application list: server-side search (organization name, contact email), status, funding-round and active/archived filters, and `page`/`pageSize` pagination with totals were already implemented under R2. R6 Step 1 added validated `sort` and `direction` query parameters. Allowlisted `sort` fields are `createdAt`, `submissionDate`, `amountRequested`, `organizationName` and `status`; `direction` is `asc` or `desc`. Defaults: `createdAt` descending, and when only `sort` is given each field's default direction (`createdAt`, `submissionDate`, `amountRequested` desc; `organizationName`, `status` asc). `buildApplicationOrderBy` in `src/lib/grant-applications/list-order.ts` maps the allowlist to a Prisma `orderBy` and always appends `id` ascending as a deterministic tie-breaker, so the database sorts and paginates. `status` sorts by PostgreSQL enum order (lifecycle order), and `organizationName` by database collation. The list UI preserves the sort in tabs, pagination links, filters and Clear. Reviewer active assignment list (R6 Step 2): `GET /api/reviewer/assignments` and `/reviewer/assignments` accept only `page`, `pageSize` (default 25, max 100), `search` (organization name, max 100 characters), `fundingRoundId`, `status` (`ASSIGNED` or `UNDER_REVIEW`), `sort` (`dueDate`, `assignedAt`, `organizationName`, `status`) and `direction`; unknown, repeated and invalid parameters, including `reviewerId`, return 400. The reviewer identity comes only from the authenticated session. `src/lib/reviews/assignment-list-query.ts` builds the Prisma `where` (that reviewer, not removed, not completed, application ASSIGNED/UNDER_REVIEW, no conflict declaration by that reviewer, plus search and filters) and an `orderBy` that always ends with `id` ascending (default `dueDate` ascending); the repository runs `findMany` with `skip`/`take`, `count` and the reviewer's funding-round options in one `$transaction`, so filtering, sorting and paging are in the database. The response adds `pagination` (page, pageSize, total, totalPages). `ReviewerAssignmentControls` preserves all parameters in its links. Empty `fundingRoundId` and `status` values submitted by the filter form are treated as omitted filters. The Completed Reviews page is unchanged. Verification: the Program Officer sorting and Reviewer assignment-list PostgreSQL integration tests each passed (1 passed, 0 failed, 0 skipped); I manually verified reviewer search, filters, combined filters, organization sorting and descending order in the browser; the latest full `npm test` reported 171 total, 170 passed, 0 failed, 1 skipped (the opt-in concurrent-removal race test), and `npx tsc --noEmit`, `npm run lint` and `npm run build` passed. Not separately verified: `%`/`_` handling in `contains`. **Status: complete.** |
-| 7. Bulk assignment and CSV export | Supporting round, assignment and review models exist; bulk operation and export are not implemented. |
+| 7. Bulk assignment and CSV export | **Complete and verified.** See the R7 workflow above for limits, independent pair transactions, safeguards, timeline events, owner-scoped CSV behavior, and verification evidence. |
 | 8. Dashboard analytics | Data fields support planned metrics; aggregation and dashboard UI are not implemented. |
 | 9. Timeline and comments | The append-only trigger is in place; application and review/COI events are written transactionally. Comment workflows remain future work. |
 | 10. Overdue alerts and dismissal | Due-date revision and dismissal models exist; alert query, badge, UI, and end-to-end behavior are pending. |
@@ -109,4 +140,4 @@ the authenticated server-rendered application detail page because no reviewer-di
 service exists. Reviewer due dates were already displayed in reviewer assignment list and detail
 views. The `DUE_DATE_CHANGED` migration is applied on the development Neon branch, and live due-date
 update and persistence were verified in the browser.
-Live removal-concurrency verification was completed on December 8, 2026 by the opt-in test on the disposable `fundora-r5-concurrency-test` Neon branch (1 passed, 0 failed, 0 skipped); the test and its package script were committed and pushed in `2bb6b50 test(r5): verify concurrent assignment removal`. The separate manual DELETE request fix (the frontend now sends an explicit empty JSON object) and its related tests and documentation are committed and pushed in `d4196b7 fix(assignments): send empty JSON body on removal`. The R5 diagnostic commit `54af042` is pushed. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch needed to be deleted afterwards; I deleted it on December 8, 2026 and verified in the Neon console that only the `production` and `development` branches remained. R5 is complete; R6 is implemented and verified (see the requirement table); Requirements 7–10 remain incomplete.
+Live removal-concurrency verification was completed on December 8, 2026 by the opt-in test on the disposable `fundora-r5-concurrency-test` Neon branch (1 passed, 0 failed, 0 skipped); the test and its package script were committed and pushed in `2bb6b50 test(r5): verify concurrent assignment removal`. The separate manual DELETE request fix (the frontend now sends an explicit empty JSON object) and its related tests and documentation are committed and pushed in `d4196b7 fix(assignments): send empty JSON body on removal`. The R5 diagnostic commit `54af042` is pushed. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch needed to be deleted afterwards; I deleted it on December 8, 2026 and verified in the Neon console that only the `production` and `development` branches remained. R5 is complete; R6 is implemented and verified (see the requirement table); R7 is implemented and verified; Requirements 8–10 remain incomplete.

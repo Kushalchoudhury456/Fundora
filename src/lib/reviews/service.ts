@@ -9,12 +9,13 @@ import {
   lockApplicationAndReviewer,
   type ConflictDeclarationReader,
 } from "./assignment-eligibility";
-import type {
-  ReviewCompletionInput,
-  ReviewDraftInput,
-  ReviewerAssignmentListQuery,
+import {
+  isReviewApplicationId,
+  ReviewInputValidationError,
+  type ReviewCompletionInput,
+  type ReviewDraftInput,
+  type ReviewerAssignmentListQuery,
 } from "./validation";
-import { ReviewInputValidationError } from "./validation";
 
 export type ReviewRecord = {
   id: string;
@@ -75,6 +76,20 @@ export type CompletedReviewForOwner = Omit<
   "applicationId" | "reviewerId" | "status" | "createdAt" | "updatedAt"
 > & {
   reviewerName: string;
+};
+
+export const MAX_EXPORT_ROWS = 5000;
+
+export type CompletedReviewExportRow = {
+  applicationId: string;
+  organizationName: string;
+  fundingRoundName: string;
+  reviewerName: string;
+  impactScore: number | null;
+  feasibilityScore: number | null;
+  budgetJustificationScore: number | null;
+  comments: string | null;
+  completedAt: string | null;
 };
 
 export type ProgramOfficerNotification = {
@@ -163,6 +178,11 @@ export interface ReviewRepository {
     applicationId: string,
     programOfficerId: string,
   ): Promise<CompletedReviewForOwner[] | null>;
+  isActiveProgramOfficer(programOfficerId: string): Promise<boolean>;
+  listCompletedReviewsForExport(
+    programOfficerId: string,
+    options: { fundingRoundId?: string; limit: number },
+  ): Promise<CompletedReviewExportRow[]>;
   listProgramOfficerNotifications(
     programOfficerId: string,
   ): Promise<ProgramOfficerNotification[]>;
@@ -208,6 +228,20 @@ export class ReviewCompletionValidationError extends Error {
   constructor() {
     super("All scores and nonblank comments are required to complete a review.");
     this.name = "ReviewCompletionValidationError";
+  }
+}
+
+export class ReviewExportProgramOfficerRequiredError extends Error {
+  constructor() {
+    super("An active Program Officer account is required.");
+    this.name = "ReviewExportProgramOfficerRequiredError";
+  }
+}
+
+export class ReviewExportTooLargeError extends Error {
+  constructor(readonly maxRows: number = MAX_EXPORT_ROWS) {
+    super(`The export exceeds ${maxRows} rows.`);
+    this.name = "ReviewExportTooLargeError";
   }
 }
 
@@ -270,6 +304,29 @@ export function createReviewService(repository: ReviewRepository) {
         applicationId,
         programOfficerId,
       );
+    },
+
+    async exportCompletedReviews(
+      programOfficerId: string,
+      fundingRoundId?: string,
+    ): Promise<CompletedReviewExportRow[]> {
+      if (!(await repository.isActiveProgramOfficer(programOfficerId))) {
+        throw new ReviewExportProgramOfficerRequiredError();
+      }
+      if (fundingRoundId !== undefined && !isReviewApplicationId(fundingRoundId)) {
+        throw new ReviewInputValidationError({
+          fundingRoundId: "Choose a valid funding round.",
+        });
+      }
+      // One extra row detects overflow so the export is never silently truncated.
+      const rows = await repository.listCompletedReviewsForExport(
+        programOfficerId,
+        { fundingRoundId, limit: MAX_EXPORT_ROWS + 1 },
+      );
+      if (rows.length > MAX_EXPORT_ROWS) {
+        throw new ReviewExportTooLargeError();
+      }
+      return rows;
     },
 
     listProgramOfficerNotifications(programOfficerId: string) {

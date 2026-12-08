@@ -214,19 +214,28 @@ validation results are recorded in the engineering journal. Assignment managemen
 
 ## Decision 8 — DEC-008 — Bulk assignment due date
 
-- **Status:** Proposed
+- **Status:** Accepted; implemented and verified
 - **Topic:** How a bulk assignment chooses its due date.
-- **Chose:** Pending review.
-- **Rejected:** Pending review.
-- **Why:** Each assignment needs a due date, but the brief does not define the bulk default.
+- **Chose:** The Program Officer supplies one due date with the bulk request, applied to each
+  attempted pair that is successfully assigned.
+- **Rejected:** Inferring a due date from the current date or funding round; the assignment brief
+  does not establish such a default.
+- **Why:** The existing assignment workflow requires an explicit due date, and reusing that
+  validated input avoids introducing a separate or surprising bulk default.
+- **Verification:** Covered by bulk validation and handler tests; bulk assignment was verified
+  through the browser and targeted Neon integration tests.
 
 ## Decision 9 — DEC-009 — Duplicate assignment behavior
 
-- **Status:** Proposed
+- **Status:** Accepted; implemented and verified
 - **Topic:** Reporting an attempt to assign a reviewer who already has an assignment or review.
-- **Chose:** Pending review.
-- **Rejected:** Pending review.
-- **Why:** The bulk report names COI and capacity refusals, but does not specify duplicate handling.
+- **Chose:** Refuse a duplicate active assignment as a per-pair `duplicate` outcome. A reviewer
+  with an already completed review receives the existing `already_reviewed` refusal outcome.
+- **Rejected:** Treating an existing assignment or review as a successful no-op, or failing the
+  whole batch because one pair is a duplicate.
+- **Why:** The response identifies the affected application/reviewer pair while allowing unrelated
+  pairs to complete independently.
+- **Verification:** Covered by bulk service tests and targeted Neon integration verification.
 
 ## Decision 10 — DEC-010 — Additional timeline events
 
@@ -469,8 +478,8 @@ Statuses distinguish approval from implementation and verification.
 | DEC-005 | Visibility of completed reviews to reviewers | Accepted; implemented |
 | DEC-006 | Per-PO alert dismissal tied to due-date revision | Accepted |
 | DEC-007 | Funded/Rejected decision fields | Accepted |
-| DEC-008 | Bulk assignment due date | Proposed |
-| DEC-009 | Duplicate assignment behavior/report reason | Proposed |
+| DEC-008 | Bulk assignment due date | Accepted; implemented and verified |
+| DEC-009 | Duplicate assignment behavior/report reason | Accepted; implemented and verified |
 | DEC-010 | Additional timeline event types and visibility | Proposed |
 | DEC-011 | Reviewer-row lock for capacity/concurrency | Accepted; Neon integration test pending |
 | DEC-012 | Reviewer access to assigned archived applications | Accepted |

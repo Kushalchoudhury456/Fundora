@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import {
   ApplicationStatus,
+  ReviewStatus,
   TimelineEventType,
   UserRole,
 } from "@/generated/prisma/enums";
@@ -9,6 +11,7 @@ import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import {
   AssignmentNotRemovableError,
   createAssignmentService,
+  ReviewerAlreadyReviewedError,
   type AssignmentRepository,
 } from "./service";
 
@@ -887,5 +890,562 @@ test(
         ),
       );
     }
+  },
+);
+
+// Only the development Neon branch is allowed; fixtures are written inside one
+// transaction that is always rolled back.
+const DEVELOPMENT_BRANCH_HOST =
+  "ep-blue-flower-biu7tawa.c-5.ap-southeast-1.aws.neon.tech";
+const REVIEW_TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
+
+class RollbackProbe extends Error {}
+
+function assertDevelopmentBranch(): void {
+  for (const name of ["DATABASE_URL", "DIRECT_URL"]) {
+    let hostname = "";
+    try {
+      hostname = new URL(process.env[name] ?? "").hostname;
+    } catch {
+      // An unset or malformed value fails the check below.
+    }
+    if (hostname !== DEVELOPMENT_BRANCH_HOST) {
+      throw new Error(
+        `${name} must target the development Neon branch; refusing to run.`,
+      );
+    }
+  }
+}
+
+async function createExistingReviewFixture(
+  transaction: Prisma.TransactionClient,
+  token: string,
+  applicationStatus: ApplicationStatus,
+  reviewStatus: ReviewStatus,
+) {
+  const programOfficer = await transaction.user.create({
+    data: {
+      email: `${token}-po@fundora.test`,
+      passwordHash: "not-a-real-password-hash",
+      displayName: "R7 review fixture PO",
+      role: UserRole.PROGRAM_OFFICER,
+    },
+    select: { id: true },
+  });
+  const reviewer = await transaction.user.create({
+    data: {
+      email: `${token}-reviewer@fundora.test`,
+      passwordHash: "not-a-real-password-hash",
+      displayName: "R7 review fixture reviewer",
+      role: UserRole.REVIEWER,
+    },
+    select: { id: true },
+  });
+  const round = await transaction.fundingRound.create({
+    data: { name: token },
+    select: { id: true },
+  });
+  const application = await transaction.grantApplication.create({
+    data: {
+      organizationName: `${token} Org`,
+      contactEmail: `${token}@fundora.test`,
+      amountRequested: "1000.00",
+      submissionDate: new Date("2026-03-01T00:00:00.000Z"),
+      status: applicationStatus,
+      fundingRoundId: round.id,
+      ownerId: programOfficer.id,
+    },
+    select: { id: true },
+  });
+  const review = await transaction.review.create({
+    data:
+      reviewStatus === ReviewStatus.COMPLETED
+        ? {
+            applicationId: application.id,
+            reviewerId: reviewer.id,
+            impactScore: 4,
+            feasibilityScore: 3,
+            budgetJustificationScore: 5,
+            comments: "Completed fixture review.",
+            status: ReviewStatus.COMPLETED,
+            completedAt: new Date("2026-03-02T00:00:00.000Z"),
+          }
+        : {
+            applicationId: application.id,
+            reviewerId: reviewer.id,
+            impactScore: 3,
+            comments: "Draft fixture review.",
+            status: ReviewStatus.DRAFT,
+          },
+    select: { id: true },
+  });
+  return {
+    programOfficerId: programOfficer.id,
+    reviewerId: reviewer.id,
+    applicationId: application.id,
+    reviewId: review.id,
+  };
+}
+
+test(
+  "Neon assignment succeeds for a reviewer with a DRAFT review and leaves the draft unchanged (rolled back)",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    assertDevelopmentBranch();
+    const [{ prisma }, { assignmentRepository, createAssignmentTransaction }] =
+      await Promise.all([
+        import("@/lib/prisma"),
+        import("./prisma-repository"),
+      ]);
+    const token = `r7draft-${randomUUID()}`;
+
+    await assert.rejects(
+      prisma.$transaction(async (databaseTransaction) => {
+        const fixture = await createExistingReviewFixture(
+          databaseTransaction,
+          token,
+          ApplicationStatus.SUBMITTED,
+          ReviewStatus.DRAFT,
+        );
+        const draftBefore = await databaseTransaction.review.findUniqueOrThrow({
+          where: { id: fixture.reviewId },
+        });
+        const repository: AssignmentRepository = {
+          ...assignmentRepository,
+          transaction: (work) =>
+            work(createAssignmentTransaction(databaseTransaction)),
+        };
+
+        const created = await createAssignmentService(repository).createAssignment(
+          fixture.programOfficerId,
+          fixture.applicationId,
+          { reviewerId: fixture.reviewerId, dueDate: "2099-12-31" },
+        );
+
+        assert.equal(created.reviewerId, fixture.reviewerId);
+        assert.equal(created.applicationId, fixture.applicationId);
+        assert.equal(created.removedAt, null);
+        assert.equal(created.completedAt, null);
+        assert.equal(
+          await databaseTransaction.timelineEvent.count({
+            where: {
+              applicationId: fixture.applicationId,
+              assignmentEpisodeId: created.id,
+              eventType: TimelineEventType.REVIEWER_ASSIGNED,
+            },
+          }),
+          1,
+        );
+        const draftAfter = await databaseTransaction.review.findUniqueOrThrow({
+          where: { id: fixture.reviewId },
+        });
+        assert.deepEqual(draftAfter, draftBefore);
+        assert.equal(draftAfter.status, ReviewStatus.DRAFT);
+        throw new RollbackProbe();
+      }, REVIEW_TRANSACTION_OPTIONS),
+      RollbackProbe,
+    );
+  },
+);
+
+test(
+  "Neon assignment is refused for a reviewer with a COMPLETED review and writes nothing (rolled back)",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    assertDevelopmentBranch();
+    const [{ prisma }, { assignmentRepository, createAssignmentTransaction }] =
+      await Promise.all([
+        import("@/lib/prisma"),
+        import("./prisma-repository"),
+      ]);
+    const token = `r7done-${randomUUID()}`;
+
+    await assert.rejects(
+      prisma.$transaction(async (databaseTransaction) => {
+        // ASSIGNED, so the refusal happens before any status transition could be written.
+        const fixture = await createExistingReviewFixture(
+          databaseTransaction,
+          token,
+          ApplicationStatus.ASSIGNED,
+          ReviewStatus.COMPLETED,
+        );
+        const repository: AssignmentRepository = {
+          ...assignmentRepository,
+          transaction: (work) =>
+            work(createAssignmentTransaction(databaseTransaction)),
+        };
+
+        await assert.rejects(
+          createAssignmentService(repository).createAssignment(
+            fixture.programOfficerId,
+            fixture.applicationId,
+            { reviewerId: fixture.reviewerId, dueDate: "2099-12-31" },
+          ),
+          ReviewerAlreadyReviewedError,
+        );
+
+        assert.equal(
+          await databaseTransaction.reviewerAssignmentEpisode.count({
+            where: { applicationId: fixture.applicationId },
+          }),
+          0,
+        );
+        assert.equal(
+          await databaseTransaction.timelineEvent.count({
+            where: {
+              applicationId: fixture.applicationId,
+              eventType: TimelineEventType.REVIEWER_ASSIGNED,
+            },
+          }),
+          0,
+        );
+        assert.equal(
+          (
+            await databaseTransaction.review.findUniqueOrThrow({
+              where: { id: fixture.reviewId },
+              select: { status: true },
+            })
+          ).status,
+          ReviewStatus.COMPLETED,
+        );
+        throw new RollbackProbe();
+      }, REVIEW_TRANSACTION_OPTIONS),
+      RollbackProbe,
+    );
+  },
+);
+
+async function createEligibilityScope(
+  transaction: Prisma.TransactionClient,
+  token: string,
+) {
+  const [owner, otherOwner] = await Promise.all(
+    ["owner", "other"].map((label) =>
+      transaction.user.create({
+        data: {
+          email: `${token}-${label}@fundora.test`,
+          passwordHash: "not-a-real-password-hash",
+          displayName: `R7 eligibility ${label}`,
+          role: UserRole.PROGRAM_OFFICER,
+        },
+        select: { id: true },
+      }),
+    ),
+  );
+  const round = await transaction.fundingRound.create({
+    data: { name: `${token}-round` },
+    select: { id: true },
+  });
+  const otherRound = await transaction.fundingRound.create({
+    data: { name: `${token}-other-round` },
+    select: { id: true },
+  });
+  return { owner, otherOwner, round, otherRound };
+}
+
+function eligibilityApplication(
+  token: string,
+  index: number,
+  ownerId: string,
+  fundingRoundId: string,
+  overrides: { status?: ApplicationStatus; archivedAt?: Date } = {},
+) {
+  return {
+    organizationName: `${token} Org ${index}`,
+    contactEmail: `${token}-${index}@fundora.test`,
+    amountRequested: "1000.00",
+    submissionDate: new Date("2026-03-01T00:00:00.000Z"),
+    status: overrides.status ?? ApplicationStatus.SUBMITTED,
+    archivedAt: overrides.archivedAt ?? null,
+    ownerId,
+    fundingRoundId,
+  };
+}
+
+test(
+  "Neon bulk eligibility query scopes by owner and round and excludes archived and non-assignable applications (rolled back)",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    assertDevelopmentBranch();
+    const [{ prisma }, { listEligibleRoundApplicationIds }] =
+      await Promise.all([
+        import("@/lib/prisma"),
+        import("./prisma-repository"),
+      ]);
+    const token = `r7elig-${randomUUID()}`;
+
+    await assert.rejects(
+      prisma.$transaction(async (databaseTransaction) => {
+        const { owner, otherOwner, round, otherRound } =
+          await createEligibilityScope(databaseTransaction, token);
+        const create = async (
+          index: number,
+          ownerId: string,
+          fundingRoundId: string,
+          overrides: { status?: ApplicationStatus; archivedAt?: Date } = {},
+        ) =>
+          (
+            await databaseTransaction.grantApplication.create({
+              data: eligibilityApplication(
+                token,
+                index,
+                ownerId,
+                fundingRoundId,
+                overrides,
+              ),
+              select: { id: true },
+            })
+          ).id;
+
+        const eligible = [
+          await create(1, owner.id, round.id, {
+            status: ApplicationStatus.SUBMITTED,
+          }),
+          await create(2, owner.id, round.id, {
+            status: ApplicationStatus.ASSIGNED,
+          }),
+          await create(3, owner.id, round.id, {
+            status: ApplicationStatus.UNDER_REVIEW,
+          }),
+        ];
+        await create(4, owner.id, round.id, {
+          status: ApplicationStatus.DECIDED,
+        });
+        await create(5, owner.id, round.id, {
+          archivedAt: new Date("2026-03-05T00:00:00.000Z"),
+        });
+        await create(6, owner.id, otherRound.id);
+        await create(7, otherOwner.id, round.id);
+
+        const ids = await listEligibleRoundApplicationIds(
+          databaseTransaction,
+          owner.id,
+          round.id,
+          51,
+        );
+        assert.deepEqual(ids, [...eligible].sort());
+
+        const otherOwnerIds = await listEligibleRoundApplicationIds(
+          databaseTransaction,
+          otherOwner.id,
+          round.id,
+          51,
+        );
+        assert.equal(otherOwnerIds.length, 1);
+        assert.ok(!otherOwnerIds.some((id) => eligible.includes(id)));
+
+        assert.deepEqual(
+          await listEligibleRoundApplicationIds(
+            databaseTransaction,
+            owner.id,
+            randomUUID(),
+            51,
+          ),
+          [],
+        );
+        throw new RollbackProbe();
+      }, REVIEW_TRANSACTION_OPTIONS),
+      RollbackProbe,
+    );
+  },
+);
+
+test(
+  "Neon bulk eligibility query orders by id and honours the limit of 51 (rolled back)",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    assertDevelopmentBranch();
+    const [{ prisma }, { listEligibleRoundApplicationIds }] =
+      await Promise.all([
+        import("@/lib/prisma"),
+        import("./prisma-repository"),
+      ]);
+    const token = `r7limit-${randomUUID()}`;
+
+    await assert.rejects(
+      prisma.$transaction(async (databaseTransaction) => {
+        const { owner, round } = await createEligibilityScope(
+          databaseTransaction,
+          token,
+        );
+        await databaseTransaction.grantApplication.createMany({
+          data: Array.from({ length: 52 }, (_, index) =>
+            eligibilityApplication(token, index, owner.id, round.id),
+          ),
+        });
+        const allIds = (
+          await databaseTransaction.grantApplication.findMany({
+            where: { ownerId: owner.id, fundingRoundId: round.id },
+            select: { id: true },
+          })
+        )
+          .map((application) => application.id)
+          .sort();
+        assert.equal(allIds.length, 52);
+
+        const first = await listEligibleRoundApplicationIds(
+          databaseTransaction,
+          owner.id,
+          round.id,
+          51,
+        );
+        assert.equal(first.length, 51);
+        assert.equal(new Set(first).size, 51);
+        assert.deepEqual(first, allIds.slice(0, 51));
+
+        assert.deepEqual(
+          await listEligibleRoundApplicationIds(
+            databaseTransaction,
+            owner.id,
+            round.id,
+            51,
+          ),
+          first,
+        );
+        assert.deepEqual(
+          await listEligibleRoundApplicationIds(
+            databaseTransaction,
+            owner.id,
+            round.id,
+            10,
+          ),
+          allIds.slice(0, 10),
+        );
+        assert.deepEqual(
+          await listEligibleRoundApplicationIds(
+            databaseTransaction,
+            owner.id,
+            round.id,
+            100,
+          ),
+          allIds,
+        );
+        throw new RollbackProbe();
+      }, REVIEW_TRANSACTION_OPTIONS),
+      RollbackProbe,
+    );
+  },
+);
+
+test(
+  "Neon reviewer options list only active reviewers with active assignment counts in deterministic order (rolled back)",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    assertDevelopmentBranch();
+    const [{ prisma }, { listActiveReviewerOptions }] = await Promise.all([
+      import("@/lib/prisma"),
+      import("./prisma-repository"),
+    ]);
+    const token = `r7opts-${randomUUID()}`;
+
+    await assert.rejects(
+      prisma.$transaction(async (databaseTransaction) => {
+        const { owner, round } = await createEligibilityScope(
+          databaseTransaction,
+          token,
+        );
+        const makeUser = async (
+          label: string,
+          displayName: string,
+          role: UserRole,
+          disabledAt: Date | null = null,
+        ) =>
+          (
+            await databaseTransaction.user.create({
+              data: {
+                email: `${token}-${label}@fundora.test`,
+                passwordHash: "not-a-real-password-hash",
+                displayName,
+                role,
+                disabledAt,
+              },
+              select: { id: true },
+            })
+          ).id;
+        // Tied display names prove the id tie-break; the prefix is shared so
+        // database collation only decides the final letter.
+        const alphaOne = await makeUser("a1", `${token} Alpha`, UserRole.REVIEWER);
+        const alphaTwo = await makeUser("a2", `${token} Alpha`, UserRole.REVIEWER);
+        const beta = await makeUser("b", `${token} Beta`, UserRole.REVIEWER);
+        const disabled = await makeUser(
+          "d",
+          `${token} Alpha`,
+          UserRole.REVIEWER,
+          new Date("2026-03-01T00:00:00.000Z"),
+        );
+        const officer = await makeUser(
+          "po",
+          `${token} Alpha`,
+          UserRole.PROGRAM_OFFICER,
+        );
+
+        const appIds: string[] = [];
+        for (let index = 0; index < 2; index += 1) {
+          appIds.push(
+            (
+              await databaseTransaction.grantApplication.create({
+                data: eligibilityApplication(token, index, owner.id, round.id),
+                select: { id: true },
+              })
+            ).id,
+          );
+        }
+        const episode = (
+          applicationId: string,
+          reviewerId: string,
+          lifecycle: { removedAt?: Date; completedAt?: Date } = {},
+        ) =>
+          databaseTransaction.reviewerAssignmentEpisode.create({
+            data: {
+              applicationId,
+              reviewerId,
+              assignedById: owner.id,
+              dueDate: new Date("2099-12-31T00:00:00.000Z"),
+              ...lifecycle,
+            },
+          });
+        const [appOne, appTwo] = appIds;
+        await episode(appOne, alphaOne);
+        await episode(appTwo, alphaOne);
+        await episode(appOne, alphaOne, {
+          removedAt: new Date("2026-03-02T00:00:00.000Z"),
+        });
+        await episode(appTwo, alphaOne, {
+          completedAt: new Date("2026-03-03T00:00:00.000Z"),
+        });
+        await episode(appOne, disabled);
+
+        const fixtureIds = new Set([alphaOne, alphaTwo, beta, disabled, officer]);
+        const options = (await listActiveReviewerOptions(databaseTransaction)).filter(
+          (option) => fixtureIds.has(option.id),
+        );
+
+        const [firstAlpha, secondAlpha] = [alphaOne, alphaTwo].sort();
+        assert.deepEqual(
+          options.map((option) => option.id),
+          [firstAlpha, secondAlpha, beta],
+        );
+        const counts = new Map(
+          options.map((option) => [option.id, option.activeAssignmentCount]),
+        );
+        assert.equal(counts.get(alphaOne), 2);
+        assert.equal(counts.get(alphaTwo), 0);
+        assert.equal(counts.get(beta), 0);
+        for (const option of options) {
+          assert.deepEqual(Object.keys(option).sort(), [
+            "activeAssignmentCount",
+            "displayName",
+            "id",
+          ]);
+        }
+        throw new RollbackProbe();
+      }, REVIEW_TRANSACTION_OPTIONS),
+      RollbackProbe,
+    );
   },
 );

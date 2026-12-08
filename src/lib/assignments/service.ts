@@ -15,6 +15,7 @@ import {
 import {
   assertAssignmentIdentifier,
   parseCreateAssignmentInput,
+  type CreateAssignmentInput,
   parseUpdateAssignmentDueDateInput,
 } from "./validation";
 
@@ -102,6 +103,7 @@ export interface AssignmentTransaction
     programOfficerId: string,
   ): Promise<OwnedAssignmentDueDateRecord | null>;
   hasActiveAssignment(applicationId: string, reviewerId: string): Promise<boolean>;
+  hasCompletedReview(applicationId: string, reviewerId: string): Promise<boolean>;
   countActiveAssignments(reviewerId: string): Promise<number>;
   createAssignment(data: AssignmentCreateData): Promise<AssignmentRecord>;
   updateAssignmentDueDate(
@@ -119,8 +121,16 @@ export interface AssignmentTransaction
   ): Promise<void>;
 }
 
+export type ReviewerOption = {
+  id: string;
+  displayName: string;
+  activeAssignmentCount: number;
+};
+
 export interface AssignmentRepository {
   findUser(id: string): Promise<AssignmentUser | null>;
+  /** Active reviewers only, ordered by displayName then id. */
+  listActiveReviewerOptions(): Promise<ReviewerOption[]>;
   listOwnedApplicationAssignments(
     applicationId: string,
     programOfficerId: string,
@@ -171,6 +181,13 @@ export class ReviewerAssignmentCapacityError extends Error {
       `A reviewer cannot have more than ${MAX_ACTIVE_REVIEWER_ASSIGNMENTS} active assignments.`,
     );
     this.name = "ReviewerAssignmentCapacityError";
+  }
+}
+
+export class ReviewerAlreadyReviewedError extends Error {
+  constructor() {
+    super("This reviewer has already completed a review for the application.");
+    this.name = "ReviewerAlreadyReviewedError";
   }
 }
 
@@ -236,12 +253,104 @@ function toAssignmentRecord(
   };
 }
 
+export const ASSIGNABLE_APPLICATION_STATUSES: readonly ApplicationStatus[] = [
+  ApplicationStatus.SUBMITTED,
+  ApplicationStatus.ASSIGNED,
+  ApplicationStatus.UNDER_REVIEW,
+];
+
 function isAssignableStatus(status: ApplicationStatus): boolean {
-  return (
-    status === ApplicationStatus.SUBMITTED ||
-    status === ApplicationStatus.ASSIGNED ||
-    status === ApplicationStatus.UNDER_REVIEW
+  return ASSIGNABLE_APPLICATION_STATUSES.includes(status);
+}
+
+/**
+ * Shared per-application/reviewer assignment logic. Must run inside a single
+ * repository transaction. Lock order: application first, reviewer second.
+ */
+export async function assignReviewerInTransaction(
+  transaction: AssignmentTransaction,
+  programOfficerId: string,
+  applicationId: string,
+  parsedInput: CreateAssignmentInput,
+  now: () => Date,
+): Promise<AssignmentRecord> {
+  await transaction.lockApplication(applicationId);
+  const application = await transaction.findOwnedApplication(
+    applicationId,
+    programOfficerId,
   );
+  if (!application) {
+    throw new ApplicationNotFoundError();
+  }
+
+  const programOfficer = await transaction.findUser(programOfficerId);
+  if (!isActiveProgramOfficer(programOfficer)) {
+    throw new ProgramOfficerRequiredError();
+  }
+  if (application.archivedAt) {
+    throw new ArchivedApplicationAssignmentError();
+  }
+  if (!isAssignableStatus(application.status)) {
+    throw new ApplicationNotAssignableError();
+  }
+
+  if (application.status === ApplicationStatus.SUBMITTED) {
+    await transitionApplicationStatusInTransaction(
+      transaction,
+      programOfficerId,
+      applicationId,
+      { status: ApplicationStatus.ASSIGNED },
+    );
+  }
+
+  await transaction.lockReviewer(parsedInput.reviewerId);
+  const reviewer = await transaction.findUser(parsedInput.reviewerId);
+  if (!isActiveReviewer(reviewer)) {
+    throw new ReviewerNotEligibleError();
+  }
+
+  await assertNoConflictForAssignment(
+    transaction,
+    applicationId,
+    parsedInput.reviewerId,
+  );
+  if (
+    await transaction.hasActiveAssignment(applicationId, parsedInput.reviewerId)
+  ) {
+    throw new DuplicateActiveAssignmentError();
+  }
+  // Completed reviews are immutable and reviews are unique per (application,
+  // reviewer), so a new episode could never be used. Drafts stay resumable.
+  if (
+    await transaction.hasCompletedReview(applicationId, parsedInput.reviewerId)
+  ) {
+    throw new ReviewerAlreadyReviewedError();
+  }
+  if (
+    (await transaction.countActiveAssignments(parsedInput.reviewerId)) >=
+    MAX_ACTIVE_REVIEWER_ASSIGNMENTS
+  ) {
+    throw new ReviewerAssignmentCapacityError();
+  }
+
+  const validatedInput = parseCreateAssignmentInput(parsedInput, now());
+  const assignment = await transaction.createAssignment({
+    applicationId,
+    reviewerId: validatedInput.reviewerId,
+    assignedById: programOfficerId,
+    dueDate: validatedInput.dueDate,
+  });
+  await transaction.createAssignmentTimelineEvent({
+    applicationId,
+    actorId: programOfficerId,
+    assignmentEpisodeId: assignment.id,
+    eventType: TimelineEventType.REVIEWER_ASSIGNED,
+    payload: {
+      reviewerId: validatedInput.reviewerId,
+      dueDate: validatedInput.dueDate,
+    },
+  });
+  return assignment;
 }
 
 export function createAssignmentService(
@@ -258,84 +367,15 @@ export function createAssignmentService(
       assertAssignmentIdentifier(applicationId, "applicationId");
       const parsedInput = parseCreateAssignmentInput(input, now());
 
-      return repository.transaction(async (transaction) => {
-        await transaction.lockApplication(applicationId);
-        const application = await transaction.findOwnedApplication(
-          applicationId,
-          programOfficerId,
-        );
-        if (!application) {
-          throw new ApplicationNotFoundError();
-        }
-
-        const programOfficer = await transaction.findUser(programOfficerId);
-        if (!isActiveProgramOfficer(programOfficer)) {
-          throw new ProgramOfficerRequiredError();
-        }
-        if (application.archivedAt) {
-          throw new ArchivedApplicationAssignmentError();
-        }
-        if (!isAssignableStatus(application.status)) {
-          throw new ApplicationNotAssignableError();
-        }
-
-        if (application.status === ApplicationStatus.SUBMITTED) {
-          await transitionApplicationStatusInTransaction(
-            transaction,
-            programOfficerId,
-            applicationId,
-            { status: ApplicationStatus.ASSIGNED },
-          );
-        }
-
-        await transaction.lockReviewer(parsedInput.reviewerId);
-        const reviewer = await transaction.findUser(parsedInput.reviewerId);
-        if (!isActiveReviewer(reviewer)) {
-          throw new ReviewerNotEligibleError();
-        }
-
-        await assertNoConflictForAssignment(
+      return repository.transaction((transaction) =>
+        assignReviewerInTransaction(
           transaction,
+          programOfficerId,
           applicationId,
-          parsedInput.reviewerId,
-        );
-        if (
-          await transaction.hasActiveAssignment(
-            applicationId,
-            parsedInput.reviewerId,
-          )
-        ) {
-          throw new DuplicateActiveAssignmentError();
-        }
-        if (
-          (await transaction.countActiveAssignments(parsedInput.reviewerId)) >=
-          MAX_ACTIVE_REVIEWER_ASSIGNMENTS
-        ) {
-          throw new ReviewerAssignmentCapacityError();
-        }
-
-        const validatedInput = parseCreateAssignmentInput(
           parsedInput,
-          now(),
-        );
-        const assignment = await transaction.createAssignment({
-          applicationId,
-          reviewerId: validatedInput.reviewerId,
-          assignedById: programOfficerId,
-          dueDate: validatedInput.dueDate,
-        });
-        await transaction.createAssignmentTimelineEvent({
-          applicationId,
-          actorId: programOfficerId,
-          assignmentEpisodeId: assignment.id,
-          eventType: TimelineEventType.REVIEWER_ASSIGNED,
-          payload: {
-            reviewerId: validatedInput.reviewerId,
-            dueDate: validatedInput.dueDate,
-          },
-        });
-        return assignment;
-      });
+          now,
+        ),
+      );
     },
 
     updateAssignmentDueDate(
@@ -457,6 +497,16 @@ export function createAssignmentService(
         });
         return removedAssignment;
       });
+    },
+
+    async listReviewerOptions(
+      programOfficerId: string,
+    ): Promise<ReviewerOption[]> {
+      assertAssignmentIdentifier(programOfficerId, "programOfficerId");
+      if (!isActiveProgramOfficer(await repository.findUser(programOfficerId))) {
+        throw new ProgramOfficerRequiredError();
+      }
+      return repository.listActiveReviewerOptions();
     },
 
     async listApplicationAssignments(

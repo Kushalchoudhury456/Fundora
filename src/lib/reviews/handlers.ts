@@ -14,7 +14,10 @@ import {
   ReviewAssignmentNotFoundError,
   ReviewCompletionValidationError,
   ReviewConflictAccessError,
+  ReviewExportProgramOfficerRequiredError,
+  ReviewExportTooLargeError,
 } from "./service";
+import { serializeCsv } from "./csv";
 import {
   isNotificationId,
   isReviewApplicationId,
@@ -26,6 +29,7 @@ import {
 } from "./validation";
 import type { ReviewerAssignmentListQuery } from "./validation";
 import type {
+  CompletedReviewExportRow,
   CompletedReviewForOwner,
   CompletedReviewForReviewer,
   ProgramOfficerNotification,
@@ -77,13 +81,38 @@ export type ReviewHandlerService = {
     notificationId: string,
     programOfficerId: string,
   ) => Promise<ProgramOfficerNotification | null>;
+  exportCompletedReviews: (
+    programOfficerId: string,
+    fundingRoundId?: string,
+  ) => Promise<CompletedReviewExportRow[]>;
 };
 
 export type ReviewHandlerDependencies = {
   requireReviewer: () => Promise<AuthenticatedUser>;
   requireProgramOfficer: () => Promise<AuthenticatedUser>;
   service: ReviewHandlerService;
+  now?: () => Date;
 };
+
+const EXPORT_HEADERS = [
+  "Funding Round",
+  "Application ID",
+  "Organization",
+  "Reviewer",
+  "Impact Score",
+  "Feasibility Score",
+  "Budget Justification Score",
+  "Comments",
+  "Completed At",
+];
+
+function formatCompletedAt(value: string | null): string | null {
+  if (value === null) {
+    return null;
+  }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
 
 type ApplicationRouteContext = {
   params: Promise<{ applicationId: string }>;
@@ -113,6 +142,17 @@ function getErrorResponse(error: unknown): Response | null {
     return jsonResponse(
       { error: error instanceof Error ? error.message : "Authentication required." },
       authentication.status,
+    );
+  }
+  if (error instanceof ReviewExportProgramOfficerRequiredError) {
+    return jsonResponse({ error: "Program Officer access is required." }, 403);
+  }
+  if (error instanceof ReviewExportTooLargeError) {
+    return jsonResponse(
+      {
+        error: `This export has more than ${error.maxRows} completed reviews. Filter by funding round and try again.`,
+      },
+      422,
     );
   }
   if (error instanceof ReviewInputValidationError) {
@@ -336,6 +376,47 @@ export function createReviewHandlers(
             await dependencies.service.listProgramOfficerNotifications(user.id),
         }),
       );
+    },
+
+    exportCompletedReviews(request: Request): Promise<Response> {
+      return handle("programOfficer", async (user) => {
+        const values = new URL(request.url).searchParams.getAll("fundingRoundId");
+        if (values.length > 1 || (values.length === 1 && !isReviewApplicationId(values[0]))) {
+          throw new ReviewInputValidationError({
+            fundingRoundId: "Choose a valid funding round.",
+          });
+        }
+        const rows = await dependencies.service.exportCompletedReviews(
+          user.id,
+          values[0],
+        );
+        const csv = serializeCsv(
+          EXPORT_HEADERS,
+          rows.map((row) => [
+            row.fundingRoundName,
+            row.applicationId,
+            row.organizationName,
+            row.reviewerName,
+            row.impactScore,
+            row.feasibilityScore,
+            row.budgetJustificationScore,
+            row.comments,
+            formatCompletedAt(row.completedAt),
+          ]),
+        );
+        const date = (dependencies.now?.() ?? new Date())
+          .toISOString()
+          .slice(0, 10);
+        return new Response(csv, {
+          status: 200,
+          headers: {
+            ...PRIVATE_HEADERS,
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="completed-reviews-${date}.csv"`,
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      });
     },
 
     markNotificationRead(

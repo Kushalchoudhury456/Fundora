@@ -15,7 +15,10 @@ import {
 } from "./handlers";
 import {
   ReviewAlreadyCompletedError,
+  ReviewExportProgramOfficerRequiredError,
+  ReviewExportTooLargeError,
   DuplicateConflictDeclarationError,
+  type CompletedReviewExportRow,
   type ProgramOfficerNotification,
   type ReviewRecord,
 } from "./service";
@@ -96,7 +99,8 @@ function makeHandlers(options: {
     conflictApplicationId?: string;
     notificationOwnerId?: string;
     markedNotificationId?: string;
-  } = {};
+    exportCalls: Array<{ officerId: string; fundingRoundId?: string }>;
+  } = { exportCalls: [] };
   const service: ReviewHandlerService = {
     async listReviewerAssignments(id, query) {
       calls.listReviewerId = id;
@@ -148,6 +152,10 @@ function makeHandlers(options: {
       calls.markedNotificationId = id;
       return id === notificationId ? notification : null;
     },
+    async exportCompletedReviews(id, fundingRoundId) {
+      calls.exportCalls.push({ officerId: id, fundingRoundId });
+      return [];
+    },
     ...options.serviceOverrides,
   };
   const handlers = createReviewHandlers({
@@ -170,6 +178,7 @@ function makeHandlers(options: {
       return options.user ?? officer;
     },
     service,
+    now: () => new Date("2026-12-08T23:59:59.000Z"),
   });
   return { handlers, calls };
 }
@@ -425,6 +434,158 @@ test("scopes notification reads and updates to the authenticated Program Officer
       "notification" in readBody,
     true,
   );
+});
+
+const exportRow: CompletedReviewExportRow = {
+  applicationId,
+  organizationName: "Evergreen, \"Foundation\"",
+  fundingRoundName: "2026-Q4-Education",
+  reviewerName: "Ethan Chen",
+  impactScore: 4,
+  feasibilityScore: 3,
+  budgetJustificationScore: 5,
+  comments: "=HYPERLINK(\"x\")\nSecond line",
+  completedAt: "2026-12-07T16:00:00+05:30",
+};
+const exportPath = "/api/program-officer/completed-reviews/export";
+const exportServiceWith = (rows: CompletedReviewExportRow[]) => ({
+  async exportCompletedReviews() {
+    return rows;
+  },
+});
+
+test("export rejects unauthenticated, wrong-role and inactive Program Officers", async () => {
+  const anonymous = makeHandlers({ officerAuthError: "unauthenticated" });
+  assert.equal(
+    (await anonymous.handlers.exportCompletedReviews(request(exportPath, "GET"))).status,
+    401,
+  );
+  const wrongRole = makeHandlers({ officerAuthError: "forbidden" });
+  assert.equal(
+    (await wrongRole.handlers.exportCompletedReviews(request(exportPath, "GET"))).status,
+    403,
+  );
+  const inactive = makeHandlers({
+    serviceOverrides: {
+      async exportCompletedReviews() {
+        throw new ReviewExportProgramOfficerRequiredError();
+      },
+    },
+  });
+  assert.equal(
+    (await inactive.handlers.exportCompletedReviews(request(exportPath, "GET"))).status,
+    403,
+  );
+  assert.equal(anonymous.calls.exportCalls.length, 0);
+  assert.equal(wrongRole.calls.exportCalls.length, 0);
+});
+
+test("export returns a CSV download with exact headers, filename and security headers", async () => {
+  const { handlers } = makeHandlers({
+    serviceOverrides: exportServiceWith([exportRow]),
+  });
+  const response = await handlers.exportCompletedReviews(
+    request(exportPath, "GET"),
+  );
+  const bytes = new Uint8Array(await response.clone().arrayBuffer());
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+  assert.equal(response.headers.get("content-type"), "text/csv; charset=utf-8");
+  assert.equal(
+    response.headers.get("content-disposition"),
+    'attachment; filename="completed-reviews-2026-12-08.csv"',
+  );
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+
+  assert.equal(text.split("\uFEFF").length - 1, 1);
+  assert.ok(text.startsWith("\uFEFF"));
+  const [header] = text.slice(1).split("\r\n");
+  assert.equal(
+    header,
+    '"Funding Round","Application ID","Organization","Reviewer","Impact Score","Feasibility Score","Budget Justification Score","Comments","Completed At"',
+  );
+});
+
+test("export serializes numeric scores, ISO UTC timestamps and escaped text", async () => {
+  const { handlers } = makeHandlers({
+    serviceOverrides: exportServiceWith([exportRow]),
+  });
+  const text = await (
+    await handlers.exportCompletedReviews(request(exportPath, "GET"))
+  ).text();
+
+  assert.ok(text.includes(',"4","3","5",'));
+  assert.ok(text.includes("2026-12-07T10:30:00.000Z"));
+  assert.ok(text.includes('"Evergreen, ""Foundation"""'));
+  assert.ok(text.includes("\"'=HYPERLINK"));
+});
+
+test("export forwards the session officer and a valid funding round only", async () => {
+  const { handlers, calls } = makeHandlers();
+  const roundId = "00000000-0000-4000-8000-0000000000a1";
+  await handlers.exportCompletedReviews(
+    request(
+      `${exportPath}?fundingRoundId=${roundId}&programOfficerId=${reviewer.id}&ownerId=${reviewer.id}`,
+      "GET",
+    ),
+  );
+  await handlers.exportCompletedReviews(request(exportPath, "GET"));
+
+  assert.deepEqual(calls.exportCalls, [
+    { officerId: officer.id, fundingRoundId: roundId },
+    { officerId: officer.id, fundingRoundId: undefined },
+  ]);
+});
+
+test("export rejects malformed or repeated funding rounds before calling the service", async () => {
+  const { handlers, calls } = makeHandlers();
+  const valid = "00000000-0000-4000-8000-0000000000a1";
+  for (const query of [
+    "fundingRoundId=not-a-uuid",
+    "fundingRoundId=",
+    `fundingRoundId=${valid}&fundingRoundId=${valid}`,
+  ]) {
+    const response = await handlers.exportCompletedReviews(
+      request(`${exportPath}?${query}`, "GET"),
+    );
+    assert.equal(response.status, 400, query);
+  }
+  assert.equal(calls.exportCalls.length, 0);
+});
+
+test("export overflow returns 422 with a safe message", async () => {
+  const { handlers } = makeHandlers({
+    serviceOverrides: {
+      async exportCompletedReviews() {
+        throw new ReviewExportTooLargeError();
+      },
+    },
+  });
+  const response = await handlers.exportCompletedReviews(
+    request(exportPath, "GET"),
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.match(body.error, /5000/);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+});
+
+test("export hides unexpected service errors behind a generic 500", async () => {
+  const { handlers } = makeHandlers({
+    serviceOverrides: {
+      async exportCompletedReviews() {
+        throw new Error("database internal connection string");
+      },
+    },
+  });
+  const response = await handlers.exportCompletedReviews(
+    request(exportPath, "GET"),
+  );
+  const body = await response.text();
+
+  assert.equal(response.status, 500);
+  assert.doesNotMatch(body, /database|connection string/);
 });
 
 test("keeps authenticated API responses private and avoids database error leakage", async () => {
