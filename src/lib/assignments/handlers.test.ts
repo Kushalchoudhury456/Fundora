@@ -7,7 +7,9 @@ import {
   type AuthenticatedUser,
 } from "@/lib/auth/authorization";
 import {
+  buildAssignmentDiagnostic,
   createAssignmentHandlers,
+  type AssignmentDiagnostic,
   type AssignmentHandlerService,
 } from "./handlers";
 import {
@@ -80,6 +82,7 @@ function makeHandlers(options: {
   authError?: "unauthenticated" | "forbidden";
   user?: AuthenticatedUser;
   serviceOverrides?: Partial<AssignmentHandlerService>;
+  logUnexpectedError?: (diagnostic: AssignmentDiagnostic) => void;
 } = {}) {
   const calls: {
     created?: {
@@ -139,6 +142,7 @@ function makeHandlers(options: {
       return options.user ?? programOfficer;
     },
     service,
+    logUnexpectedError: options.logUnexpectedError,
   });
   return { handlers, calls };
 }
@@ -411,4 +415,106 @@ test("maps ownership, archive, and assignment lifecycle errors safely", async ()
     ),
     false,
   );
+});
+
+test("logs unexpected due-date update failures without exposing details", async () => {
+  const diagnostics: AssignmentDiagnostic[] = [];
+  const secret = "postgres://user:password@internal-host/db";
+  const failure = Object.assign(new Error(`connection failed: ${secret}`), {
+    name: "PrismaClientKnownRequestError",
+    code: "P2010",
+    meta: { modelName: "TimelineEvent", query: secret },
+  });
+  const { handlers } = makeHandlers({
+    serviceOverrides: {
+      async updateAssignmentDueDate() {
+        throw failure;
+      },
+    },
+    logUnexpectedError: (diagnostic) => diagnostics.push(diagnostic),
+  });
+
+  const response = await handlers.updateAssignmentDueDate(
+    request(episodePath, "PATCH", JSON.stringify({ dueDate: "2026-12-12" })),
+    assignmentContext(),
+  );
+  const text = await response.text();
+
+  assert.equal(response.status, 500);
+  assert.deepEqual(JSON.parse(text), {
+    error: "The assignment request could not be completed.",
+  });
+  assert.equal(text.includes("P2010"), false);
+  assert.equal(text.includes("internal-host"), false);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].operation, "updateAssignmentDueDate");
+  assert.equal(diagnostics[0].errorName, "PrismaClientKnownRequestError");
+  assert.equal(diagnostics[0].code, "P2010");
+  assert.deepEqual(diagnostics[0].meta, { modelName: "TimelineEvent" });
+  assert.equal(JSON.stringify(diagnostics[0]).includes("internal-host"), false);
+});
+
+test("builds safe diagnostics for non-Error values and controls stack output", () => {
+  assert.deepEqual(buildAssignmentDiagnostic("op", "secret string"), {
+    operation: "op",
+    errorName: "NonError(string)",
+  });
+  assert.equal(
+    buildAssignmentDiagnostic("op", new Error("x"), false).stack,
+    undefined,
+  );
+  assert.equal(
+    typeof buildAssignmentDiagnostic("op", new Error("x"), true).stack,
+    "string",
+  );
+});
+
+test("captures only bounded safe adapter fields in diagnostics", () => {
+  const secret = "postgres://user:password@internal-host/db";
+  const error = Object.assign(new Error("failed"), {
+    code: "P2010",
+    meta: {
+      modelName: "TimelineEvent",
+      target: "x".repeat(200),
+      query: secret,
+      driverAdapterError: {
+        cause: {
+          kind: "postgres",
+          code: "22P02",
+          originalMessage: secret,
+          detail: secret,
+          column: "payload",
+          table: secret,
+        },
+      },
+    },
+  });
+
+  const diagnostic = buildAssignmentDiagnostic("op", error, false);
+
+  assert.deepEqual(diagnostic.meta, { modelName: "TimelineEvent" });
+  assert.deepEqual(diagnostic.adapter, {
+    kind: "postgres",
+    code: "22P02",
+    column: "payload",
+  });
+  assert.equal(JSON.stringify(diagnostic).includes("internal-host"), false);
+});
+
+test("a throwing diagnostic logger does not change the 500 response", async () => {
+  const { handlers } = makeHandlers({
+    serviceOverrides: {
+      async updateAssignmentDueDate() {
+        throw new Error("boom");
+      },
+    },
+    logUnexpectedError: () => {
+      throw new Error("logger failed");
+    },
+  });
+  const response = await handlers.updateAssignmentDueDate(
+    request(episodePath, "PATCH", JSON.stringify({ dueDate: "2026-12-12" })),
+    assignmentContext(),
+  );
+  assert.equal(response.status, 500);
 });

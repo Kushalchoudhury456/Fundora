@@ -425,4 +425,18 @@ verification in this step. `npx tsc --noEmit`, `npm run lint`, and `npm run buil
 successfully. I made no schema or migration changes and did not apply `DUE_DATE_CHANGED` to Neon.
 
 R5 remains incomplete: applying the pending migration and live Neon due-date/removal-concurrency
-verification remain outstanding.
+verification remain outstanding. (As of the end of this earlier verification stage, that was the
+status. The migration and due-date verification were subsequently completed on December 8, 2026;
+live removal-concurrency verification remains pending.)
+
+## Requirement 5, diagnostic logging for the due-date PATCH 500
+
+During browser verification, `PATCH /api/applications/[applicationId]/assignments/[assignmentEpisodeId]` consistently returned HTTP 500 with the sanitized message, while assignment creation, history retrieval, the four Neon assignment integration tests, and the full regression suite passed. The handler's catch swallowed the exception without logging, and `.next/dev/logs/next-development.log` held no server error, so I could not identify the failing operation from the code trace alone. I ruled out a stale generated Prisma client by comparing the dev-server start time with the generated client timestamp, but I did not establish a root cause.
+
+I chose a diagnostic-only change. `src/lib/assignments/handlers.ts` now logs the operation name, error name, Prisma `code`, an allow-listed set of Prisma `meta` keys, a small allow-list of adapter fields (for example `kind`, the SQLSTATE `code`, `column`, `constraint`) read from the error cause or `meta.driverAdapterError`, and, only when `NODE_ENV` is `development`, the stack frames with the message lines removed. Every logged value must be a string of at most 64 characters made of identifier-like characters, so URLs, query text, and credentials are dropped rather than truncated. Messages, request bodies, environment values, cookies, session tokens, and whole error objects are never serialized, and non-`Error` thrown values log only their type. The HTTP 500 status and generic body are unchanged, domain error mappings are unchanged, and a failing logger cannot alter the response. I added four tests in `handlers.test.ts`. I made no service, repository, route, schema, migration, seed, `.env`, or frontend changes and performed no database writes. The change is not committed. The underlying PATCH failure is not fixed; the next step is to reproduce it and read the logged diagnostic.
+
+### Resolution: empty database environment variables in the PowerShell session
+
+The PATCH 500 was not caused by the assignment service, repository, route, or schema. The new PowerShell session had empty `DATABASE_URL` and `DIRECT_URL` values, which produced Prisma "Invalid URL" errors on the failing request. I restored both variables by setting them to the development Neon branch connection string in that PowerShell session, after which the assignment PATCH succeeded. The diagnostic logging described above did not fix the issue; it is a separate, retained observability improvement. I did not modify `.env`, and no production `.env` values were changed.
+
+I verified the result in the browser: updating Ethan Chen's assignment due date from December 15 to December 16, 2026 succeeded, the new date persisted after refreshing the page, and the due-date revision increased from 1 to 2. The latest full regression run reported 150 tests passed, 0 failed, and 0 skipped, including all four assignment Neon integration tests. `npx tsc --noEmit`, `npm run lint`, and `npm run build` all passed after the diagnostic changes. Live removal-concurrency verification has no recorded evidence and remains pending. The final Git review, the diagnostic commit, and the push also remain pending, so R5 stays in progress.

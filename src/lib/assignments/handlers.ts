@@ -58,10 +58,135 @@ export type AssignmentHandlerService = {
   ) => Promise<AssignmentRecord>;
 };
 
+export type AssignmentDiagnostic = {
+  operation: string;
+  errorName: string;
+  code?: string;
+  meta?: Record<string, string>;
+  adapter?: Record<string, string>;
+  stack?: string;
+};
+
 export type AssignmentHandlerDependencies = {
   requireProgramOfficer: () => Promise<AuthenticatedUser>;
   service: AssignmentHandlerService;
+  logUnexpectedError?: (diagnostic: AssignmentDiagnostic) => void;
 };
+
+// Only allow-listed keys are read, and only short identifier-like strings are
+// kept, so request values, URLs, and query text are never logged.
+const SAFE_META_KEYS = ["modelName", "target", "field_name", "column", "table"];
+const SAFE_ADAPTER_KEYS = [
+  "kind",
+  "code",
+  "originalCode",
+  "severity",
+  "table",
+  "column",
+  "constraint",
+  "routine",
+];
+const MAX_DIAGNOSTIC_VALUE_LENGTH = 64;
+const SAFE_DIAGNOSTIC_VALUE = /^[A-Za-z0-9_.:, -]+$/;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function safeValue(value: unknown): string | null {
+  const text = Array.isArray(value)
+    ? value.every((item) => typeof item === "string")
+      ? value.join(",")
+      : null
+    : typeof value === "string"
+      ? value
+      : null;
+  return text !== null &&
+    text.length > 0 &&
+    text.length <= MAX_DIAGNOSTIC_VALUE_LENGTH &&
+    SAFE_DIAGNOSTIC_VALUE.test(text)
+    ? text
+    : null;
+}
+
+function pickSafe(
+  source: unknown,
+  keys: string[],
+): Record<string, string> | undefined {
+  if (!isObject(source)) {
+    return undefined;
+  }
+  const picked: Record<string, string> = {};
+  for (const key of keys) {
+    const value = safeValue(source[key]);
+    if (value !== null) {
+      picked[key] = value;
+    }
+  }
+  return Object.keys(picked).length > 0 ? picked : undefined;
+}
+
+function pickAdapterDetails(
+  error: Error,
+  meta: unknown,
+): Record<string, string> | undefined {
+  const adapterError = isObject(meta) ? meta.driverAdapterError : undefined;
+  const candidates = [
+    error.cause,
+    isObject(error.cause) ? error.cause.cause : undefined,
+    adapterError,
+    isObject(adapterError) ? adapterError.cause : undefined,
+  ];
+  const adapter: Record<string, string> = {};
+  for (const candidate of candidates) {
+    Object.assign(adapter, pickSafe(candidate, SAFE_ADAPTER_KEYS));
+  }
+  return Object.keys(adapter).length > 0 ? adapter : undefined;
+}
+
+export function buildAssignmentDiagnostic(
+  operation: string,
+  error: unknown,
+  includeStack = process.env.NODE_ENV === "development",
+): AssignmentDiagnostic {
+  if (!(error instanceof Error)) {
+    return { operation, errorName: `NonError(${typeof error})` };
+  }
+
+  const diagnostic: AssignmentDiagnostic = {
+    operation,
+    errorName: safeValue(error.name) ?? "Error",
+  };
+  const details = error as { code?: unknown; meta?: unknown };
+  const code = safeValue(details.code);
+  if (code !== null) {
+    diagnostic.code = code;
+  }
+  const meta = isObject(details.meta)
+    ? pickSafe(details.meta, SAFE_META_KEYS)
+    : undefined;
+  if (meta) {
+    diagnostic.meta = meta;
+  }
+  const adapter = pickAdapterDetails(error, details.meta);
+  if (adapter) {
+    diagnostic.adapter = adapter;
+  }
+  if (includeStack && error.stack) {
+    // Drop the leading message lines: they may embed query text or credentials.
+    const frames = error.stack
+      .split("\n")
+      .filter((line) => /^\s+at /.test(line));
+    if (frames.length > 0) {
+      diagnostic.stack = frames.join("\n");
+    }
+  }
+  return diagnostic;
+}
+
+function defaultLogUnexpectedError(diagnostic: AssignmentDiagnostic): void {
+  console.error("[assignments] Unexpected error", diagnostic);
+}
 
 type ApplicationRouteContext = {
   params: Promise<{ applicationId: string }>;
@@ -169,7 +294,11 @@ async function validateEmptyActionBody(
 export function createAssignmentHandlers(
   dependencies: AssignmentHandlerDependencies,
 ) {
+  const logUnexpectedError =
+    dependencies.logUnexpectedError ?? defaultLogUnexpectedError;
+
   async function handle(
+    operation: string,
     action: (user: AuthenticatedUser) => Promise<Response>,
   ): Promise<Response> {
     try {
@@ -183,12 +312,18 @@ export function createAssignmentHandlers(
           authentication.status,
         );
       }
-      return (
-        getErrorResponse(error) ??
-        jsonResponse(
-          { error: "The assignment request could not be completed." },
-          500,
-        )
+      const mapped = getErrorResponse(error);
+      if (mapped) {
+        return mapped;
+      }
+      try {
+        logUnexpectedError(buildAssignmentDiagnostic(operation, error));
+      } catch {
+        // Diagnostics must never change the HTTP response.
+      }
+      return jsonResponse(
+        { error: "The assignment request could not be completed." },
+        500,
       );
     }
   }
@@ -204,7 +339,7 @@ export function createAssignmentHandlers(
       _request: Request,
       context: ApplicationRouteContext,
     ): Promise<Response> {
-      return handle(async (user) => {
+      return handle("listApplicationAssignments", async (user) => {
         const { applicationId: rawId } = await context.params;
         const applicationId = parseApplicationId(rawId);
         const assignments =
@@ -222,7 +357,7 @@ export function createAssignmentHandlers(
       request: Request,
       context: ApplicationRouteContext,
     ): Promise<Response> {
-      return handle(async (user) => {
+      return handle("createAssignment", async (user) => {
         const originError = requireSameOrigin(request);
         if (originError) {
           return originError;
@@ -249,7 +384,7 @@ export function createAssignmentHandlers(
       request: Request,
       context: AssignmentRouteContext,
     ): Promise<Response> {
-      return handle(async (user) => {
+      return handle("updateAssignmentDueDate", async (user) => {
         const originError = requireSameOrigin(request);
         if (originError) {
           return originError;
@@ -280,7 +415,7 @@ export function createAssignmentHandlers(
       request: Request,
       context: AssignmentRouteContext,
     ): Promise<Response> {
-      return handle(async (user) => {
+      return handle("removeAssignment", async (user) => {
         const originError = requireSameOrigin(request);
         if (originError) {
           return originError;
