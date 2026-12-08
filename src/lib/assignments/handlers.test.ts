@@ -336,6 +336,47 @@ test("rejects cross-origin, malformed, non-JSON, and oversized mutations", async
   assert.equal(invalidDeleteBody.status, 400);
 });
 
+test("accepts an explicit empty JSON object for removal and rejects any fields or non-JSON bodies", async () => {
+  const { handlers, calls } = makeHandlers();
+  const emptyObject = await handlers.removeAssignment(
+    request(episodePath, "DELETE", "{}"),
+    assignmentContext(),
+  );
+  assert.equal(emptyObject.status, 200);
+  assert.deepEqual(calls.removed, {
+    programOfficerId: programOfficer.id,
+    applicationId,
+    assignmentEpisodeId,
+  });
+
+  const rejected = makeHandlers();
+  const withFields = await rejected.handlers.removeAssignment(
+    request(
+      episodePath,
+      "DELETE",
+      JSON.stringify({ reviewerId: "x", dueDate: "2027-01-01" }),
+    ),
+    assignmentContext(),
+  );
+  const nonJson = await rejected.handlers.removeAssignment(
+    request(episodePath, "DELETE", "{}", "http://fundora.test", "text/plain"),
+    assignmentContext(),
+  );
+  const missingContentType = await rejected.handlers.removeAssignment(
+    new Request(`http://fundora.test${episodePath}`, {
+      method: "DELETE",
+      headers: { origin: "http://fundora.test" },
+      body: "{}",
+    }),
+    assignmentContext(),
+  );
+
+  assert.equal(withFields.status, 400);
+  assert.equal(nonJson.status, 415);
+  assert.equal(missingContentType.status, 415);
+  assert.equal(rejected.calls.removed, undefined);
+});
+
 test("removes an assignment episode and returns its updated lifecycle state", async () => {
   const { handlers, calls } = makeHandlers();
   const response = await handlers.removeAssignment(

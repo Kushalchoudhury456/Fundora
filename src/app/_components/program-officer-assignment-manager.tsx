@@ -58,6 +58,23 @@ type AssignmentActionFeedbackProps = {
 
 type AssignmentStatus = "Active" | "Completed" | "Removed";
 
+type AssignmentMutationBody =
+  | { reviewerId: string; dueDate: string }
+  | { dueDate: string }
+  | Record<string, never>;
+
+// Removal sends an explicit empty JSON object; the episode ID stays in the URL path.
+export function buildAssignmentMutationInit(
+  method: "POST" | "PATCH" | "DELETE",
+  body: AssignmentMutationBody,
+): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -600,7 +617,7 @@ export function ProgramOfficerAssignmentManager({
   }: {
     path: string;
     method: "POST" | "PATCH" | "DELETE";
-    body?: { reviewerId: string; dueDate: string } | { dueDate: string };
+    body: AssignmentMutationBody;
     key: string;
     action: "create" | "update" | "remove";
     successMessage: string;
@@ -613,11 +630,10 @@ export function ProgramOfficerAssignmentManager({
     setFieldErrors({});
 
     try {
-      const response = await fetch(path, {
-        method,
-        headers: body ? { "Content-Type": "application/json" } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      });
+      const response = await fetch(
+        path,
+        buildAssignmentMutationInit(method, body),
+      );
       const payload: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         setActionError(getErrorMessage(payload));
@@ -722,6 +738,7 @@ export function ProgramOfficerAssignmentManager({
     await submitMutation({
       path: `${assignmentsPath}/${encodeURIComponent(assignment.id)}`,
       method: "DELETE",
+      body: {},
       key: `remove:${assignment.id}`,
       action: "remove",
       successMessage: "Reviewer assignment removed.",

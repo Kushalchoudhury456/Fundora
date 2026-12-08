@@ -5,6 +5,7 @@ import {
   AssignmentActionFeedback,
   AssignmentCreationForm,
   AssignmentHistoryView,
+  buildAssignmentMutationInit,
 } from "./program-officer-assignment-manager";
 import type { AssignmentRecord } from "@/lib/assignments/service";
 
@@ -111,6 +112,14 @@ test("shows all episode statuses but management controls only for active assignm
   assert.match(markup, /Due-date revision/);
   assert.equal((markup.match(/>Update due date<\/button>/g) ?? []).length, 1);
   assert.equal((markup.match(/>Remove assignment<\/button>/g) ?? []).length, 1);
+});
+
+test("sends removal as DELETE with an explicit empty JSON object", () => {
+  const init = buildAssignmentMutationInit("DELETE", {});
+
+  assert.equal(init.method, "DELETE");
+  assert.deepEqual(init.headers, { "Content-Type": "application/json" });
+  assert.equal(init.body, "{}");
 });
 
 test("does not render mutation controls for archived applications", () => {
