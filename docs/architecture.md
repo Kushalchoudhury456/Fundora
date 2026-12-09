@@ -1,52 +1,33 @@
 # Architecture and implementation status
 
-I have implemented Requirements 1–7, including authentication, application and review workflows,
-assignment management, bulk reviewer assignment, and completed-review CSV export. R1–R7 are
-implemented and verified. R8's Program Officer analytics backend and dashboard UI are implemented,
-and its dedicated development Neon integration test passed. I reviewed screenshots of the rendered
-Program Officer dashboard. In an authenticated Reviewer session, direct navigation to
-`/program-officer/analytics` redirected to Reviewer Overview instead of displaying the dashboard.
-This verifies that direct-access restriction for the tested Reviewer path, not every possible
-authorization scenario. R9's append-only timeline events and comments, authenticated API, shared
-Program Officer/Reviewer timeline UI, reviewer assignment/eligibility checks, keyset pagination,
-and AES-256-GCM cursor encryption using `APPLICATION_TIMELINE_CURSOR_ENCRYPTION_KEY` are
-implemented. DEC-010 was formally accepted on December 9, 2026. Five focused test suites reported
-39 passed, 0 failed, 0 skipped; the full database-independent regression reported 342 total,
-321 passed, 0 failed, and 21 skipped. The PostgreSQL append-only integration test passed (1 passed,
-0 failed, 0 skipped), rejecting UPDATE and DELETE and verifying rollback; TRUNCATE was not tested.
-Real PostgreSQL pagination verification on a disposable Neon branch passed 13 checks. Browser
-verification covered timeline rendering, comment validation, submission and persistence, shared
-visibility, the tested assigned and unassigned Reviewer cases, and the Load Older action. The
-authorized and tested unauthorized Reviewer cases returned HTTP 200 and 404 respectively. Not
-every authorization scenario has been tested. `npx tsc --noEmit`, `npm run lint`, `npm run build`,
-and `git diff --check` passed. The disposable Neon branch was deleted and the normal development
-environment restored. R9 implementation and verification are complete. R10 follows the revised
-DEC-002 policy: archiving preserves assignments, episodes, reviews, due-date revisions and
-dismissal records, while archived applications are excluded from overdue-alert retrieval and
-dismissal requests for them are rejected. Restoring an overdue assignment makes it eligible again
-unless the same Program Officer dismissed that due-date revision; a new revision can become
-eligible. The two targeted Neon integration tests passed (2 passed, 0 failed, 0 skipped), and the
-dedicated concurrent-dismissal Neon test passed (1 passed, 0 failed, 0 skipped). Automated UI
-tests cover alert-list and navigation-badge refresh. Manual browser verification confirmed alert
-suppression on archive, eligibility after restoration when the revision was not dismissed,
-dismissal persistence through archive and restore for the same revision, eligibility after a new
-overdue due-date revision, and preservation of assignment and completed-review history.
-Accepted policies are recorded in
-[decisions.md](decisions.md).
+The ten mandatory workflows are **Complete** and **Verified**, including R5 and DEC-011. I confirm
+that the five-active-assignment capacity concurrency work has been completed and verified. I
+manually reviewed the deployed application against R1–R10; implementation, automated-test, and
+manual-verification evidence is summarized in [SUBMISSION.md](../SUBMISSION.md) and
+[daily-progress-log.md](daily-progress-log.md). The optional per-Funding-Round Blind Review
+feature is implemented separately.
+
+I report that I deployed the production application on Vercel with Neon PostgreSQL and applied
+production migrations with `npx prisma migrate deploy`. I also report a Ready deployment and
+Program Officer smoke checks. During an earlier documentation pass, the public URL was opened and
+the sign-in page observed, but no production login was attempted in that pass. My subsequent
+manual review covered all ten mandatory workflows; the optional production Blind Review masking
+check remains separate. These limits are recorded in the submission and daily progress log.
 
 ## Current components
 
 - **Next.js App Router:** authenticated dashboard pages and server APIs implement Requirements
   1–4. Reviewer review and COI operations are role- and record-scoped; the Program Officer
   status-transition endpoint is owner-scoped on the server.
-- **Prisma ORM 7.10.1:** `prisma/schema.prisma` uses the existing generated-client output and
+- **Prisma ORM 7.10.1:** `prisma/schema.prisma` uses the generated-client output and
   `prisma7.config.ts`; review writes, COI handling, and lifecycle transitions use interactive
-  transactions. The schema includes a default-false per-round blind-review flag. Its additive
-  migration was applied to a temporary Neon verification branch, where migration status reported
-  all six migrations up to date; production migration status is not verified.
-- **Neon PostgreSQL:** the COI notification migration is recorded as applied to Neon in its
-  implementation history. That historical note does not establish production status. The
-  blind-review migration was applied only to the temporary verification branch described above.
+  transactions. `npm run build` runs `prisma generate && next build`. I report that production
+  migrations were applied with `npx prisma migrate deploy`; the production migration table was
+  not queried during this documentation pass.
+- **Neon PostgreSQL:** I use Neon to host my production database. Historical development and
+  temporary-branch migration checks are documented separately and are not evidence of production
+  status. I report successful production migration execution; no production database access was
+  performed for this documentation pass.
 - **Browser:** the shared dashboard provides application management, reviewer review forms,
   completed reviews, Program Officer conflict notifications and overdue-alert navigation, and an
   owner-facing status control. The overdue-alert page uses the existing GET/POST APIs and shared
@@ -63,6 +44,40 @@ Accepted policies are recorded in
   names and blind-review settings. Server-side reviewer projections, identity search and sorting
   read the persisted round flag on each request; Program Officer application views and exports are
   unchanged.
+
+## Deployment and request flow
+
+There is no separately hosted API server. Vercel hosts the Next.js App Router application: server
+components render role-protected pages, and Route Handlers expose the corresponding APIs. Both
+paths use the same server-side authorization and domain services. Prisma Client 7 connects to
+Neon PostgreSQL through `@prisma/adapter-neon`.
+
+```mermaid
+flowchart LR
+  Browser[Browser] -->|HTTPS| Vercel[Vercel: Next.js App Router]
+  Vercel --> Pages[Server-rendered pages]
+  Vercel --> Routes[API Route Handlers]
+  Pages --> Auth[Session, role and record authorization]
+  Routes --> Auth
+  Auth --> Services[Server-side domain services]
+  Services --> Prisma[Prisma Client 7 and Neon adapter]
+  Prisma --> Database[(Neon PostgreSQL)]
+  Build[Vercel build: prisma generate and next build] --> Vercel
+  Migrate[Production migration command] --> Database
+```
+
+For example, when a Program Officer assigns a Reviewer, the authenticated page submits to the
+application Route Handler. The handler resolves the current session and role, validates the
+request, and calls the assignment service. The service checks ownership, application state,
+conflicts, due date, and reviewer capacity inside the required transaction; the repository uses
+Prisma to persist the assignment and append its timeline event in Neon. The API returns a
+sanitized result to the browser. The browser does not connect directly to PostgreSQL.
+
+`npm run build` runs `prisma generate && next build`; migrations are a separate operation and are
+not applied by the build script. Local instructions and required environment-variable names are in
+[README.md](../README.md). I report the production migration and smoke-test outcomes. An earlier
+documentation pass independently opened only the public sign-in page; I later manually reviewed
+the deployed R1–R10 workflows.
 
 ## Optional feature: identity-masked blind review
 
@@ -93,8 +108,10 @@ contains declaration outcome metadata, not applicant identity.
 The Funding Rounds page allows Program Officers to create rounds and independently enable or
 disable blind review, and server-side validation persists the setting. The migration
 `20261209135247_add_funding_round_blind_review` adds the non-null Boolean column with a database
-default of `false`. It was applied only to a temporary Neon verification branch; production
-migration status remains unverified.
+default of `false`. It was applied to a temporary Neon verification branch, where all six
+migrations were reported up to date. Separately, I report that production migrations were applied
+with `npx prisma migrate deploy`; production migration history was not queried in this
+documentation pass.
 
 ## R8: Program Officer dashboard analytics
 
@@ -223,8 +240,8 @@ check is not implemented in the schema; the partial unique index remains a custo
 | 2. Application CRUD, archive and restore | Owner-scoped APIs and pages, validation, database pagination, and transactional application timeline events are implemented. |
 | 3. Reviews, scores, completion and COI | Drafts, scoring, completion, COI, transactional timeline/notification writes, owner-scoped PO visibility, and reviewer access revocation are implemented. |
 | 4. Status lifecycle and three-review gate | Owner-scoped status API, centralized transition policy, application-row locking, decision metadata, timeline events, three-review gate, and Program Officer controls are implemented and tested. No migration was needed. |
-| 5. Assignments, capacity and due dates | **Complete.** Backend services, owner-scoped Program Officer APIs, and the Program Officer assignment UI on the application detail page support creation/listing, due-date updates, and soft removal with transactional timeline events. The `DUE_DATE_CHANGED` migration is applied on the development Neon branch, and due-date update and persistence were verified in the browser. Live removal-concurrency verification passed on the disposable branch on December 8, 2026 (1 test, 1 passed, 0 failed, 0 skipped); I deleted that branch afterwards and verified in the Neon console that only the `production` and `development` branches remained. The manual DELETE request-body fix is committed and pushed in `d4196b7`. |
-| 6. Server-side search, filters, sorting and pagination | **Implemented and verified.** Program Officer application list: server-side search (organization name, contact email), status, funding-round and active/archived filters, and `page`/`pageSize` pagination with totals were already implemented under R2. R6 Step 1 added validated `sort` and `direction` query parameters. Allowlisted `sort` fields are `createdAt`, `submissionDate`, `amountRequested`, `organizationName` and `status`; `direction` is `asc` or `desc`. Defaults: `createdAt` descending, and when only `sort` is given each field's default direction (`createdAt`, `submissionDate`, `amountRequested` desc; `organizationName`, `status` asc). `buildApplicationOrderBy` in `src/lib/grant-applications/list-order.ts` maps the allowlist to a Prisma `orderBy` and always appends `id` ascending as a deterministic tie-breaker, so the database sorts and paginates. `status` sorts by PostgreSQL enum order (lifecycle order), and `organizationName` by database collation. The list UI preserves the sort in tabs, pagination links, filters and Clear. Reviewer active assignment list (R6 Step 2): `GET /api/reviewer/assignments` and `/reviewer/assignments` accept only `page`, `pageSize` (default 25, max 100), `search` (up to 100 characters; generic references work in every round, while organization/email matches are restricted to non-blind rounds), `fundingRoundId`, `status` (`ASSIGNED` or `UNDER_REVIEW`), `sort` (`dueDate`, `assignedAt`, `organizationName`, `status`) and `direction`; unknown, repeated and invalid parameters, including `reviewerId`, return 400. The reviewer identity comes only from the authenticated session. In blind rounds the stable application reference is the identity-safe display/search/sort value; organization sorting falls back to reference ordering if the result set includes a blind-round assignment. `src/lib/reviews/assignment-list-query.ts` builds the Prisma `where` (that reviewer, not removed, not completed, application ASSIGNED/UNDER_REVIEW, no conflict declaration by that reviewer, plus mode-safe search and filters) and an `orderBy` that always ends with `id` ascending (default `dueDate` ascending); the repository runs the blind-assignment check, `findMany` with `skip`/`take`, `count` and the reviewer's funding-round options within a repeatable-read transaction. The response adds `pagination` (page, pageSize, total, totalPages). `ReviewerAssignmentControls` preserves all parameters in its links. Empty `fundingRoundId` and `status` values submitted by the filter form are treated as omitted filters. In non-blind rounds, active and completed reviewer views preserve applicant organization/contact details; blind-round views omit those fields. Program Officer application views, search and exports are unchanged. Historical R6 verification: the Program Officer sorting and Reviewer assignment-list PostgreSQL integration tests each passed (1 passed, 0 failed, 0 skipped); I manually verified reviewer search, filters, combined filters, organization sorting and descending order in the browser; the recorded full `npm test` reported 171 total, 170 passed, 0 failed, 1 skipped (the opt-in concurrent-removal race test), and TypeScript, lint and production build passed. `%`/`_` handling in `contains` was not separately verified. **R6 status: complete. Per-round blind-review extension: implementation and database-free automated checks pass; migration applied only to a temporary Neon verification branch and bounded browser workflow recorded. Production migration status and exhaustive API or identity-leak coverage remain unverified.** |
+| 5. Assignments, capacity and due dates | **Complete and verified, including DEC-011.** Backend services, owner-scoped Program Officer APIs, and the Program Officer assignment UI support creation/listing, due-date updates, and soft removal with transactional timeline events. I manually reviewed the R5 workflow in production. Due-date update/persistence and removal were also browser-verified, and the DEC-011 concurrent-capacity work is complete and verified. No additional test count is claimed in this status update. |
+| 6. Server-side search, filters, sorting and pagination | **Implemented and verified.** Program Officer application list: server-side search (organization name, contact email), status, funding-round and active/archived filters, and `page`/`pageSize` pagination with totals were already implemented under R2. R6 Step 1 added validated `sort` and `direction` query parameters. Allowlisted `sort` fields are `createdAt`, `submissionDate`, `amountRequested`, `organizationName` and `status`; `direction` is `asc` or `desc`. Defaults: `createdAt` descending, and when only `sort` is given each field's default direction (`createdAt`, `submissionDate`, `amountRequested` desc; `organizationName`, `status` asc). `buildApplicationOrderBy` in `src/lib/grant-applications/list-order.ts` maps the allowlist to a Prisma `orderBy` and always appends `id` ascending as a deterministic tie-breaker, so the database sorts and paginates. `status` sorts by PostgreSQL enum order (lifecycle order), and `organizationName` by database collation. The list UI preserves the sort in tabs, pagination links, filters and Clear. Reviewer active assignment list (R6 Step 2): `GET /api/reviewer/assignments` and `/reviewer/assignments` accept only `page`, `pageSize` (default 25, max 100), `search` (up to 100 characters; generic references work in every round, while organization/email matches are restricted to non-blind rounds), `fundingRoundId`, `status` (`ASSIGNED` or `UNDER_REVIEW`), `sort` (`dueDate`, `assignedAt`, `organizationName`, `status`) and `direction`; unknown, repeated and invalid parameters, including `reviewerId`, return 400. The reviewer identity comes only from the authenticated session. In blind rounds the stable application reference is the identity-safe display/search/sort value; organization sorting falls back to reference ordering if the result set includes a blind-round assignment. `src/lib/reviews/assignment-list-query.ts` builds the Prisma `where` (that reviewer, not removed, not completed, application ASSIGNED/UNDER_REVIEW, no conflict declaration by that reviewer, plus mode-safe search and filters) and an `orderBy` that always ends with `id` ascending (default `dueDate` ascending); the repository runs the blind-assignment check, `findMany` with `skip`/`take`, `count` and the reviewer's funding-round options within a repeatable-read transaction. The response adds `pagination` (page, pageSize, total, totalPages). `ReviewerAssignmentControls` preserves all parameters in its links. Empty `fundingRoundId` and `status` values submitted by the filter form are treated as omitted filters. In non-blind rounds, active and completed reviewer views preserve applicant organization/contact details; blind-round views omit those fields. Program Officer application views, search and exports are unchanged. Historical R6 verification: the Program Officer sorting and Reviewer assignment-list PostgreSQL integration tests each passed (1 passed, 0 failed, 0 skipped); I manually verified reviewer search, filters, combined filters, organization sorting and descending order in the browser; the recorded full `npm test` reported 171 total, 170 passed, 0 failed, 1 skipped (the opt-in concurrent-removal race test), and TypeScript, lint and production build passed. `%`/`_` handling in `contains` was not separately verified. **R6 status: complete. Per-round blind-review extension: implementation and database-free automated checks pass; migration applied to a temporary Neon verification branch and I report that production migrations were applied. This audit did not query production or conduct exhaustive API/identity-leak verification.** |
 | 7. Bulk assignment and CSV export | **Complete and verified.** See the R7 workflow above for limits, independent pair transactions, safeguards, timeline events, owner-scoped CSV behavior, and verification evidence. |
 | 8. Dashboard analytics | **Implemented; dedicated live database verification passed.** The one-test development Neon integration run verified actual aggregates, cross-owner isolation, rollback, and fixture cleanup. Screenshots reviewed the dashboard's four KPIs, status and funding-round breakdowns, and eight weekly buckets. In an authenticated Reviewer session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This verifies that tested access restriction, not every possible role or authorization scenario. |
 | 9. Timeline and comments | **Implemented and verified.** The authenticated API and shared timeline component are integrated into both detail pages. Owner access includes archived applications; Reviewer access reuses active-assignment and COI eligibility checks on reads and rechecks during transactional comment writes. Five allowlisted event types are projected without raw event payloads or internal IDs in display events, and pages use `(createdAt DESC, id DESC)` keyset pagination. Cursors use versioned AES-256-GCM with a random nonce and application/order-bound authenticated data; the deployment must provide the same 32-byte base64url `APPLICATION_TIMELINE_CURSOR_ENCRYPTION_KEY` on every app instance. Five focused test suites reported 39 passed, 0 failed, 0 skipped; the full database-independent regression reported 342 total, 321 passed, 0 failed, and 21 skipped. Real PostgreSQL pagination verification on a disposable Neon branch passed 13 checks. The PostgreSQL append-only integration test passed (1 passed, 0 failed, 0 skipped); UPDATE and DELETE were rejected and rollback verified, but TRUNCATE was not tested. Browser verification covered rendering, comment validation/submission/persistence, shared visibility, the tested assigned (HTTP 200) and unassigned (HTTP 404) Reviewer cases, and the Load Older action; not every authorization scenario was tested. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` passed. The disposable Neon branch was deleted and the normal development environment restored. |

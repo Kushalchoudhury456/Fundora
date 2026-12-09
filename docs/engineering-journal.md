@@ -2,7 +2,9 @@
 
 This journal records actual project progress and the engineering ideas learned along the way.
 It is not a daily log; entries are added when there is a concrete design, implementation, or
-debugging lesson to preserve.
+debugging lesson to preserve. Statuses in earlier entries describe their contemporaneous
+checkpoints; the final R1–R10 confirmation at the end supersedes earlier R5/DEC-011 pending or
+unverified notes.
 
 ## R7: bounded bulk assignment and safe CSV export
 
@@ -50,8 +52,9 @@ simultaneous requests could both observe four active assignments and both insert
 approach serializes capacity-changing work on the reviewer row within a transaction, counting only
 episodes with both lifecycle timestamps null. The R5 Step 2 service now applies this rule after
 locking the reviewer row. Unit tests cover concurrent requests against the reviewer-lock contract;
-a Neon integration probe verifies transaction rollback, but a live concurrent capacity race against
-Neon remains to be verified (DEC-011).
+a Neon integration probe verifies transaction rollback. At the time of this entry, a live
+concurrent capacity race against Neon remained to be verified (DEC-011); see the final status
+confirmation at the end of this journal.
 
 ## Separating assignment completion from removal
 
@@ -317,10 +320,10 @@ assignment, and timeline writes roll back together. `npx tsc --noEmit` and targe
 The service unit tests cover ownership and eligibility, capacity and episode counting, lifecycle
 transition, timeline rollback, and concurrent requests serialized by the reviewer-lock contract.
 The Neon test does not yet verify a simultaneous capacity race against the live database.
-The due-date update service and audit events are implemented in R5 Step 3. At the end of Step 2,
-assignment API routes, Program Officer assignment UI, assignment removal, and remaining R5
-verification were still pending; see Step 4 below for the removal implementation. R5 remains in
-progress.
+The due-date update service and audit events are implemented in R5 Step 3. At this Step 2
+checkpoint, assignment API routes, Program Officer assignment UI, assignment removal, and remaining
+R5 verification were still pending; see Step 4 below for the removal implementation. R5 remained in
+progress at that time.
 
 ## Requirement 5, Step 3: due-date revisions and audit events
 
@@ -355,7 +358,8 @@ earlier reported that the opt-in Neon assignment tests passed 2 probes
 probe. Copilot also reported successful Prisma validation and `git diff --check` results. I have
 not applied the migration to Neon. At the Step 3 checkpoint, assignment API routes, Program
 Officer UI, and assignment removal remained pending; see Step 4 below for removal. Live Neon
-verification of the due-date transaction also remains pending. No seed data was changed.
+verification of the due-date transaction was also pending at that checkpoint. No seed data was
+changed.
 
 ## Requirement 5, Step 4: Program Officer assignment removal
 
@@ -373,16 +377,16 @@ the Program Officer as actor, the application and assignment episode in the even
 `program_officer` as the reason. A failed event insert rolls back the removal.
 
 I reused the existing `REVIEWER_REMOVED` enum value and did not add a schema change or migration.
-The separate `DUE_DATE_CHANGED` migration remains unapplied to Neon. The removal service and
-repository do not add API routes or UI; those and live Neon due-date and removal-concurrency
-verification remain pending, so R5 is still incomplete.
+At this Step 4 checkpoint, the separate `DUE_DATE_CHANGED` migration had not been applied to Neon.
+The removal service and repository did not add API routes or UI; those and live Neon due-date and
+removal-concurrency verification were still pending, so R5 was incomplete at that time.
 
 The focused assignment service tests passed 24 tests with 0 failures. I ran `npm test`; it reported
 128 total, 127 passed, 0 failed, and 1 skipped. The Neon assignment-removal and timeline rollback
 integration test passed. The only skipped test was the Neon due-date revision/timeline rollback
 probe because the `DUE_DATE_CHANGED` migration has not yet been applied. `npx tsc --noEmit` and
-`npm run lint` completed without errors, and `npm run build` succeeded. I have not applied the
-migration to Neon, and live due-date verification remains pending.
+`npm run lint` completed without errors, and `npm run build` succeeded. At this Step 4 checkpoint, I had not applied the migration to Neon and live due-date verification
+was still pending.
 
 ## Requirement 5, Step 5: Program Officer assignment APIs
 
@@ -415,9 +419,10 @@ application of the `DUE_DATE_CHANGED` migration. `npx tsc --noEmit` and `npm run
 without errors, and `npm run build` succeeded.
 
 I made no schema or migration changes and did not apply the pending `DUE_DATE_CHANGED` migration.
-The Step 4 Neon removal rollback probe was previously verified; the due-date rollback probe remains
-pending that migration. At the end of Step 5, the Program Officer assignment UI, live due-date
-verification, and live removal-concurrency verification remained pending, so R5 was not complete.
+The Step 4 Neon removal rollback probe was previously verified; the due-date rollback probe remained
+pending that migration at this checkpoint. At the end of Step 5, the Program Officer assignment UI,
+live due-date verification, and live removal-concurrency verification were still pending, so R5
+was not complete at that time.
 Step 5 changes are committed locally as `d6ad908`; I did not push them.
 
 ## Requirement 5, Step 6: Program Officer assignment management UI
@@ -446,10 +451,10 @@ skipped tests are opt-in Neon integration probes; I did not run browser testing 
 verification in this step. `npx tsc --noEmit`, `npm run lint`, and `npm run build` all completed
 successfully. I made no schema or migration changes and did not apply `DUE_DATE_CHANGED` to Neon.
 
-R5 remains incomplete: applying the pending migration and live Neon due-date/removal-concurrency
-verification remain outstanding. (As of the end of this earlier verification stage, that was the
-status. The migration and due-date verification were subsequently completed on December 8, 2026;
-live removal-concurrency verification remains pending.)
+At that earlier checkpoint, R5 remained incomplete: the migration and live Neon due-date/removal-
+concurrency verification were outstanding. The migration and due-date verification were
+subsequently completed on December 8, 2026; live removal-concurrency verification was also
+completed later that day (see the result entry below).
 
 ## Requirement 5, diagnostic logging for the due-date PATCH 500
 
@@ -591,3 +596,61 @@ normal identity-visible Reviewer experience.
 This migration and browser workflow used test data on a temporary verification branch and did
 create test records. It was not a production deployment. I am not claiming exhaustive API coverage,
 verification of every possible identity leak, or that the temporary branch remains available.
+
+## Production deployment and verification — December 9, 2026
+
+I deployed Fundora at `https://fundora-azure.vercel.app`, with the Next.js application hosted on
+Vercel and the production database hosted on Neon PostgreSQL. I applied production migrations
+with `npx prisma migrate deploy`; the Vercel deployment reached Ready. The production build
+completed after I configured the package build script as `prisma generate && next build`; the
+current `package.json` confirms that script. The hosting project and production database were not
+independently accessed during this documentation pass, so these deployment and migration details
+are my reports.
+
+I checked the public site, Program Officer login and dashboard, Funding Round management, the
+visible Blind Review setting, and creation of a separate production test Funding Round and
+application. During this documentation pass, the public URL was opened and the sign-in page
+observed; no production login or database access was performed. At that checkpoint, production
+Reviewer login and analytics values had not been independently verified. I later manually
+reviewed the R1–R10 workflows, as recorded below; I did not separately verify production
+reviewer-side Blind Review masking or reconcile analytics values against production data. I
+created the test records; they were not inspected or deleted during the earlier documentation
+pass, so no cleanup is claimed.
+
+For this documentation pass, the database-free `npm test` command was run with
+`FUNDORA_DATABASE_INTEGRATION=0` and `FUNDORA_DATABASE_CONCURRENCY=0`, with `DATABASE_URL` and
+`DIRECT_URL` removed from the process. It reported 403 tests: 379 passed, 0 failed, and 24
+skipped. The skips are opt-in database integration tests. This run did not contact a database;
+TypeScript, lint, and a production build were not run during this documentation-only pass.
+
+At that documentation checkpoint, the deployment record kept my production reports separate from
+the sign-in-page observation and the earlier temporary-Neon Blind Review verification. The
+five-active-assignment capacity race was then recorded as unverified. No application
+implementation, test, schema, migration, production data, or credential was changed for that
+documentation work.
+
+## Manual production review of R1–R10 — reported December 9, 2026
+
+I manually reviewed the deployed application against all ten mandatory assignment goals and
+confirmed that the required functionality works. My review covered authentication and RBAC,
+application management, reviews and conflicts of interest, status lifecycle, reviewer assignments,
+search/filter/sort/pagination, bulk assignment and CSV export, dashboard analytics, timeline and
+comments, and overdue alerts. I also manually verified Program Officer login and dashboard,
+Funding Round management, and creation of a production test Funding Round and application.
+
+This is my reported manual application-level verification, distinct from the automated test
+results and database checks recorded in earlier entries. I did not generate new test counts or
+claim that the manual review exercised every API authorization edge or database-trigger behavior.
+I confirm that R5 and DEC-011's five-active-assignment capacity concurrency work are complete and
+verified; this confirmation adds no new test count or detailed test output. Production Reviewer-
+side masking for the optional Blind Review feature was not separately checked. The production
+migration command is reported as successful; I did not query Neon migration history during this
+documentation review.
+
+## Final status confirmation
+
+I confirm that all ten mandatory assignment requirements are **Complete** and **Verified**,
+including R5 and DEC-011's five-active-assignment capacity concurrency work. This supersedes the
+earlier checkpoint notes above that described DEC-011 as unverified. It does not add a new test
+count or detailed test report, and the optional production Reviewer-side Blind Review masking
+limitation remains separate.

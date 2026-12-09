@@ -1,9 +1,11 @@
 # Database schema
 
 `prisma/schema.prisma` contains the implemented models and validates with Prisma 7.10.1. Migration
-status is branch-specific: on December 9, 2026, the additive blind-review migration was applied to
-a temporary Neon verification branch, where all six migrations were reported up to date. This is
-not production migration verification. Accepted product choices are in
+status is environment-specific: on December 9, 2026, the additive blind-review migration was
+applied to a temporary Neon verification branch, where all six migrations were reported up to
+date. Separately, I report that production migrations were successfully applied with
+`npx prisma migrate deploy`; this documentation pass did not query the production migration table.
+Accepted product choices are in
 [decisions.md](decisions.md); pending behavior and workflow code are summarized in
 [architecture.md](architecture.md).
 
@@ -17,15 +19,15 @@ not production migration verification. Accepted product choices are in
 - `DecisionOutcome`: `FUNDED`, `REJECTED`.
 - `TimelineEventType`: `APPLICATION_CREATED`, `STATUS_CHANGED`, `REVIEWER_ASSIGNED`,
   `REVIEWER_REMOVED`, `COMMENT`, `CONFLICT_DECLARED`, `APPLICATION_UPDATED`,
-  `APPLICATION_ARCHIVED`, `APPLICATION_RESTORED`.
+  `APPLICATION_ARCHIVED`, `APPLICATION_RESTORED`, `DUE_DATE_CHANGED`.
 
 ### `User`
 
 `id UUID`, unique `email VARCHAR(320)`, `passwordHash TEXT`, `displayName TEXT`, `role
-UserRole`, `createdAt TIMESTAMPTZ`. Relations distinguish owned applications, decisions,
-reviewer/assigner assignment roles, reviews, conflicts, timeline actors, alert dismissals, and
-Program Officer notifications.
-Hard deletes are restricted by referencing relations.
+UserRole`, `createdAt TIMESTAMPTZ`, nullable `disabledAt TIMESTAMPTZ`. Relations distinguish
+owned applications, decisions, reviewer/assigner assignment roles, reviews, conflicts, timeline
+actors, alert dismissals, and Program Officer notifications. Business-history relations restrict
+hard deletion; the `Session` relation cascades when its user is deleted.
 
 ### `Session`
 
@@ -40,8 +42,9 @@ the `(userId, expiresAt)` index supports session lookup. The model was added by
 `createdAt TIMESTAMPTZ`; one-to-many with `GrantApplication`. Program Officers configure the
 setting independently for each round. Existing rounds receive `false` when the additive migration
 is applied. Migration `20261209135247_add_funding_round_blind_review` adds this column with the
-database default; it was applied only to the temporary Neon verification branch noted above.
-Production migration status is not verified.
+database default; it was applied to the temporary Neon verification branch noted above. I report
+that production migration execution succeeded; production migration history was not independently
+queried in this documentation pass.
 
 ### `GrantApplication`
 
@@ -131,8 +134,10 @@ support the Program Officer view; foreign keys preserve the related history.
   optionally an assignment episode.
 - Each notification belongs to the owning Program Officer and references its application and COI.
 - Assignment episodes have many PO/revision-specific alert dismissals.
-- All explicit relations use `onDelete: Restrict` and `onUpdate: Cascade`, protecting historical
-  references from deletion.
+- Business-history relations use `onDelete: Restrict` and `onUpdate: Cascade`, protecting
+  application, review, assignment, notification, timeline, and dismissal references. The
+  `Session.user` relation is the exception: it uses `onDelete: Cascade` so deleting a user removes
+  that user's sessions.
 
 ## Enforcement status
 
@@ -168,9 +173,10 @@ application row, check the current status and owner, count completed reviews bef
 update decision fields, and append `STATUS_CHANGED` in one interactive transaction. The
 transaction also conditionally updates the expected current status as a concurrency backstop.
 R4 required no schema change or migration. Assignment capacity is enforced by application
-transactions and locking rather than a Prisma constraint; its dedicated concurrency verification
-remains outstanding under DEC-011. Due-date updates, assignment workflows, and overdue alerts are
-implemented.
+transactions and locking rather than a Prisma constraint. I confirm the R5/DEC-011 capacity
+concurrency work is complete and verified; this confirmation does not add a test count or alter
+the distinction between application-level enforcement and database constraints. Due-date updates,
+assignment workflows, and overdue alerts are implemented.
 
 ## Validation and remaining work
 
@@ -184,8 +190,9 @@ npx prisma validate --config prisma7.config.ts
 Both commands succeeded in the recorded validation. The COI notification migration was recorded
 as applied to Neon during its implementation stage; the current branch for that historical status
 is not specified here. The blind-review migration status was checked on the temporary verification
-branch only, where all six migrations were reported up to date. No production migration status is
-recorded. Unit tests cover review validation, authorization, draft and completion behavior, COI
-edge cases, lifecycle transitions, transactional rollback, and owner scoping. The opt-in Neon
+branch, where all six migrations were reported up to date. I report successful production
+migration execution, but this documentation pass did not inspect the production database migration
+table. Unit tests cover review validation, authorization, draft and completion behavior, COI edge
+cases, lifecycle transitions, transactional rollback, and owner scoping. The opt-in Neon
 integration suite verifies transaction rollback and application-row locking for the lifecycle
 transition.

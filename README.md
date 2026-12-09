@@ -1,4 +1,126 @@
-# Assignment 19 — Grant Application Review
+# Fundora — Grant Application Review & Management Platform
+
+## Project overview
+
+Fundora is a grant-application review workspace for Program Officers and Reviewers. It replaces
+email-and-spreadsheet coordination with owner-scoped application management, reviewer assignment,
+structured reviews, conflict checks, decisions, an audit timeline, dashboard analytics, and
+overdue-review alerts. Program Officers create and manage applications; this project does not
+include a public applicant-submission portal.
+
+The required R1–R10 workflows are **Complete** and **Verified**. I manually reviewed the deployed application
+against all ten goals and confirmed that the required functionality works. The scope of that
+manual review and the distinction from automated tests are recorded in [SUBMISSION.md](SUBMISSION.md).
+The optional Blind Review feature can be enabled per Funding Round. It reduces identity exposure
+through server-side reviewer projections but cannot guarantee anonymity when free-text comments
+contain identifying details.
+
+## Live links
+
+- **Live application:** <https://fundora-azure.vercel.app>
+- **GitHub repository:** <https://github.com/Kushalchoudhury456/Fundora>
+
+The live site opens to a sign-in page; accounts are provisioned by a Program Officer. I report
+that production migrations were applied, the Vercel deployment reached Ready, and the production
+smoke checks listed in [SUBMISSION.md](SUBMISSION.md) succeeded. I also manually reviewed the
+live application against all ten mandatory goals. A separate documentation pass opened the public
+URL to the sign-in page but did not attempt a production login; its limited scope does not replace
+my subsequent manual workflow verification.
+
+## Technology stack
+
+| Layer | Technology | Purpose |
+|---|---|---|
+| Web application | Next.js 16.5.0, React 19.3.1, TypeScript 5.9.3 | App Router pages, server-rendered workflows, and typed application code |
+| Styling | Tailwind CSS 4.3.3 | Responsive interface styling |
+| Server/API | Next.js App Router and Route Handlers | Server-side business logic, validation, and role/record authorization |
+| Database | PostgreSQL on Neon | Relational application, review, assignment, and audit data |
+| ORM and database adapter | Prisma ORM / Client 7.10.1, `@prisma/adapter-neon` 7.10.1, `@neondatabase/serverless` 1.2.2 | Typed database access through the Neon serverless driver |
+| Authentication | Custom email/password authentication, salted Node.js `scrypt` hashes, and database-backed sessions | Authentication and server-side role checks without a hosted identity provider |
+| Hosting | Vercel | Next.js application hosting and production builds |
+| Tests | Node.js test runner, `tsx` 4.23.15, and PostgreSQL integration tests | Unit, handler, component, and opt-in database verification |
+| Source control | Git and GitHub | Version history and project repository |
+
+Versions above are the lockfile-resolved versions. The project does not use shadcn/ui, Recharts,
+or Zod.
+
+## Architecture overview
+
+The browser sends requests to the Next.js application hosted on Vercel. App Router pages and API
+Route Handlers share server-side authorization and domain services. Prisma Client connects to the
+Neon PostgreSQL database through the Neon adapter. User identity and role are resolved from a
+database-backed session; role and record ownership are checked on the server.
+
+See [docs/architecture.md](docs/architecture.md) for the architecture diagram, request flow, and
+production build/migration notes, and [docs/schema.md](docs/schema.md) for the database model.
+
+## Local development
+
+1. Install the locked dependencies with `npm ci`.
+2. Create an untracked `.env` file and configure the variables listed below. Use a development
+   database, not production.
+3. Apply the committed migrations and seed development/demo data:
+
+   ```bash
+   npx prisma migrate deploy --config prisma7.config.ts
+   npx prisma db seed --config prisma7.config.ts
+   ```
+
+4. Start the app with `npm run dev`.
+
+The seed is for local or isolated demo use. Do not run it against production.
+
+### Environment variables
+
+| Name | Purpose |
+|---|---|
+| `DATABASE_URL` | Neon-compatible connection used by the application and seed |
+| `DIRECT_URL` | Direct PostgreSQL connection used by Prisma migration commands in `prisma7.config.ts` |
+| `APPLICATION_TIMELINE_CURSOR_ENCRYPTION_KEY` | Deployment-managed, random 32-byte key encoded as unpadded base64url; keep the same key across app instances |
+
+Never commit values for these variables. `.env` and `.env.*` are ignored by Git; `.env.example` is
+the only environment-file pattern explicitly allowed by `.gitignore`.
+
+### Build and test commands
+
+```bash
+npm test
+npx tsc --noEmit
+npm run lint
+npm run build
+```
+
+`npm run build` generates Prisma Client before running `next build`. The latest database-free
+`npm test` run recorded for this submission reported 403 tests: 379 passed, 0 failed, and 24
+skipped. The skips are opt-in database integration tests; that run did not connect to a database.
+Earlier live database and browser checks are scoped and recorded in
+[docs/daily-progress-log.md](docs/daily-progress-log.md).
+
+## Production deployment
+
+The application is hosted on Vercel and uses Neon PostgreSQL. I report that production migrations
+were successfully applied with `npx prisma migrate deploy`, the production build completed with
+the current `prisma generate && next build` script, and the Vercel deployment reached Ready. My
+manual review of the ten mandatory workflows is recorded in [SUBMISSION.md](SUBMISSION.md).
+Production database migration history was not independently queried during the documentation
+passes. I confirm the R5/DEC-011 capacity work is complete and verified; the optional production
+Blind Review masking limits are also recorded there.
+
+## Project documentation
+
+- [Submission and goal checklist](SUBMISSION.md)
+- [Architecture](docs/architecture.md)
+- [Database schema](docs/schema.md)
+- [Decision register](docs/decisions.md)
+- [Development plan](docs/plan.md)
+- [AI-assisted development record](docs/ai-prompts.md)
+- [Engineering journal](docs/engineering-journal.md)
+- [Daily progress and verification log](docs/daily-progress-log.md)
+- [Development seed data](docs/seed-data.md)
+
+---
+
+## Original Assignment 19 brief
 
 ## The scenario
 

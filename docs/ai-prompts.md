@@ -289,3 +289,41 @@ the setting on a test round, assigned a test application, checked the Reviewer's
 and comments without author identity and completed-review behavior, confirmed Program Officer
 identity visibility, and checked a non-blind round. This created test records and was not a
 production deployment or exhaustive API/security verification.
+
+## Final documentation audit after deployment — December 9, 2026
+
+At my direction, an AI assistant compared the submission package and project documentation with
+the implementation, schema, migrations, tests, package versions, and Git history, then prepared
+documentation updates using the production deployment details I supplied. I instructed the
+assistant to keep my production reports distinct from independently observed evidence, preserve
+historical entries, avoid secrets and invented credentials, and make no application, schema,
+migration, production-data, commit, or push changes.
+
+During that documentation audit, the public URL was opened and the sign-in page observed; no
+production login or database access was performed. The database-free `npm test` command was run
+with database integration disabled and reported 403 total, 379 passed, 0 failed, and 24 skipped.
+The deployment, production migration, Ready status, Program Officer smoke checks, and production
+test-record creation are details I supplied, not independently verified platform/database
+results. At that earlier audit checkpoint, the documentation recorded the DEC-011 capacity race
+and production Reviewer-side Blind Review behavior as gaps. I remain responsible for the hosting
+choice and the project decisions recorded in the decision register.
+
+## Production manual-verification documentation update — December 9, 2026
+
+I asked the assistant to update the submission package and related documentation to reflect my
+manual review of the deployed application against all ten mandatory goals. I required it to
+distinguish manual browser verification from implementation, automated tests, and deployment
+evidence, and not to invent test results or counts.
+
+At my direction, the documentation now records my production manual review of R1–R10 and retains
+the optional production Blind Review masking limitation. No application code, authentication or
+seed credentials, schema, migrations, or production data were changed, and no new automated test
+results are claimed.
+
+## Final status confirmation
+
+I confirm that all ten mandatory assignment requirements are **Complete** and **Verified**,
+including R5 and DEC-011's five-active-assignment capacity concurrency work. This confirmation
+supersedes earlier checkpoint notes that described DEC-011 as unverified. It does not add a new
+test count or detailed test report, and it does not change the separate limitation that production
+Reviewer-side masking for the optional Blind Review feature was not independently verified.

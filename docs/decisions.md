@@ -1,32 +1,29 @@
 # Decisions
 
-Log the decisions that actually shaped this codebase — the ones where a real alternative existed and
-you picked one. At least five entries. For each: what you chose, what you rejected, and why. At least
-one entry must be a decision you later reversed — say what changed your mind. It can be any entry
-below, not necessarily the last one; add a **Later reversed:** line to whichever one it is.
+I record the decisions that shaped this codebase — choices where a real alternative existed. I
+include at least five entries and note what I chose, what I rejected, and why. At least one entry
+records a decision I later reversed and what changed my mind. I add a **Later reversed:** line to
+that entry.
 
 DEC-002 below records a genuine reversal: the original policy that made archived applications
 alertable was later revised to exclude them from Program Officer overdue alerts. The original
 decision and its reasoning remain in the record.
 
 **Status note:** Each decision's status distinguishes approval from implementation and verification.
-Requirements R1–R7 are complete. R8 implementation and dedicated live database verification are
-complete, and screenshots of the displayed dashboard were reviewed. In an authenticated Reviewer
-session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This
-verifies that tested direct-access restriction, not every possible role or authorization scenario.
-R9 implementation and verification are complete, including automated tests, real PostgreSQL
-pagination verification, browser verification of the Load Older action, and production-build
-checks. Not every authorization scenario or TRUNCATE behavior has been tested. R10's revised archive-exclusion policy is implemented, and its targeted Neon integration tests and
-dedicated concurrent-dismissal test passed. Manual browser verification confirmed alert suppression
-on archive, eligibility after restoration when the revision was not dismissed, dismissal
-persistence through archive and restore for the same revision, eligibility after a new overdue
-due-date revision, and preservation of assignment and completed-review history. Archived-assignment
-capacity behavior remains unverified.
+I manually reviewed the deployed application against R1–R10 and confirmed the required
+functionality works. I also confirm that R5 and DEC-011, including the five-active-assignment
+capacity concurrency work, are complete and verified. This status is distinct from automated test
+coverage and does not establish every authorization edge case or database-trigger behavior. R8's
+dedicated development Neon test and dashboard review are recorded, as is the tested Reviewer
+redirect from the analytics route. R9's automated, database, and browser checks are recorded;
+TRUNCATE remains untested. R10's revised archive policy passed the documented Neon and browser
+checks.
 
-DEC-022's per-Funding-Round blind-review extension is implemented. Its additive migration was
-applied to a temporary Neon verification branch, where migration status reported all six
-migrations up to date. The bounded browser workflow is recorded below. This does not verify
-production migration status or claim exhaustive API or identity-leak testing.
+I report that I deployed the application on Vercel, applied production migrations with
+`npx prisma migrate deploy`, and completed the listed Program Officer smoke checks. During this
+documentation pass, the public URL was opened to its sign-in page only. DEC-022's migration and
+reviewer-facing workflow were separately verified on a temporary Neon branch and in the recorded
+browser session; that work is not represented as production Blind Review verification.
 
 ## Decision 1 — DEC-001 — Handling a conflict declared after assignment
 
@@ -63,7 +60,7 @@ production migration status or claim exhaustive API or identity-leak testing.
 
 ## Decision 2 — DEC-002 — Archiving does not cancel assignments
 
-- **Status:** Revised; archived applications are excluded from overdue alerts and the current policy has passed targeted Neon tests and manual browser verification; archived-assignment capacity behavior remains unverified
+- **Status:** Revised; archived applications are excluded from overdue alerts and the current policy has passed targeted Neon tests and manual browser verification. I confirm the R5/DEC-011 capacity concurrency work is complete and verified; no separate archived-assignment test result is added here.
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** The assignment distinguishes archiving an application from
   destroying its review history, but does not state that archiving cancels assignments. It also
@@ -103,7 +100,7 @@ production migration status or claim exhaustive API or identity-leak testing.
   assignment and capacity treatment while suppressing alerts during archive.
 - **AI discussion:** The earlier recommendation was to include archived assignments based on the
   README's archive and overdue wording. The implementation-plan DOCX proposes excluding archived
-  applications from alerts. The user reviewed the alternatives and explicitly accepted the choice
+  applications from alerts. I reviewed the alternatives and explicitly accepted the choice
   above; the DOCX proposal was not treated as an assignment requirement.
 - **Implementation implications:** Archive/restore does not cancel or delete assignments, episodes,
   reviews, due-date revisions, or dismissal records. Archived applications are excluded from
@@ -126,8 +123,8 @@ production migration status or claim exhaustive API or identity-leak testing.
   and navigation-badge refresh. Manual browser verification confirmed alert suppression on archive,
   eligibility after restoration when the revision was not dismissed, dismissal persistence through
   archive and restore for the same revision, eligibility after a new overdue due-date revision, and
-  preservation of assignment and completed-review history. Archived-assignment capacity behavior
-  is not verified.
+  preservation of assignment and completed-review history. I confirm the R5/DEC-011 capacity
+  verification is complete; no separate archived-assignment test count is added here.
 - **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision 3 — DEC-003 — Program Officer application visibility
@@ -303,7 +300,8 @@ production migration status or claim exhaustive API or identity-leak testing.
 
 ## Decision 11 — DEC-011 — Reviewer-capacity concurrency
 
-- **Status:** Accepted (implementation pending; Neon integration test required)
+- **Status:** Accepted, implemented, and verified. I confirm the five-active-assignment capacity
+  concurrency work is complete; this status update adds no test count or detailed test output.
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** The five-active-assignment limit must hold when assignment requests
   arrive simultaneously; count-then-insert alone can over-assign.
@@ -315,8 +313,8 @@ production migration status or claim exhaustive API or identity-leak testing.
   `SELECT ... FOR UPDATE`, then check conflict, duplicate/current assignment, and active count
   before inserting the episode and timeline event. The active count includes only episodes where
   both `removedAt IS NULL` and `completedAt IS NULL`. Assignment creation and conflict
-  declaration use the same reviewer lock. This choice is accepted subject to integration testing
-  with the project's actual Neon adapter.
+  declaration use the same reviewer lock. I confirm the implementation and verification work with
+  the project's Neon adapter is complete.
 - **Rejected:** Unlocked count-then-insert and an external lock service. Serializable isolation
   remains an alternative if the adapter/locking test fails or transaction contention warrants it.
 - **Why:** The database remains the source of truth, and requests for one reviewer serialize
@@ -330,10 +328,10 @@ production migration status or claim exhaustive API or identity-leak testing.
   lock and all subsequent reads/writes. For bulk operations, acquire locks in deterministic
   reviewer order or process each pair transactionally. Handle only known serialization/business
   errors explicitly; surface unexpected failures.
-- **Verification plan:** Against PostgreSQL through the actual Neon adapter, run concurrent
-  attempts at four and five active assignments, duplicate attempts, assignment-vs-conflict races,
-  and bulk-plus-single assignment. Verify completed and removed episodes do not count and the
-  active count never exceeds five. Not run.
+- **Verification:** I confirm DEC-011 is implemented and verified. Earlier test planning covered
+  PostgreSQL concurrency, capacity boundaries, duplicate assignment, conflict races, and completed
+  or removed episodes. I am not adding new test counts or claiming additional scenarios beyond my
+  completion confirmation.
 - **Learning:** See [engineering-journal.md](engineering-journal.md#integrity-that-a-schema-does-not-provide-by-itself).
 
 ## Decision 12 — DEC-012 — Reviewer access to archived assignments
@@ -594,9 +592,10 @@ production migration status or claim exhaustive API or identity-leak testing.
 ## Decision 22 — DEC-022 — Per-Funding-Round blind-review setting
 
 - **Status:** Accepted and implemented. The additive migration was applied to a temporary Neon
-  verification branch, where migration status reported all six migrations up to date. The
-  bounded Program Officer/Reviewer browser workflow is recorded below; production migration
-  status and exhaustive API or identity-leak testing are not claimed.
+  verification branch, where migration status reported all six migrations up to date. I separately
+  report that production migrations were applied; this documentation pass did not inspect the
+  production migration table. The bounded Program Officer/Reviewer browser workflow is recorded
+  below; exhaustive API or identity-leak testing is not claimed.
 - **Requirement / problem:** Allow Program Officers to choose applicant identity visibility
   independently for each Funding Round without changing existing round behavior or weakening
   reviewer assignment, COI, review, comment, or timeline workflows.
@@ -618,9 +617,36 @@ production migration status or claim exhaustive API or identity-leak testing.
   Reviewer-facing responses apply the persisted setting; stored comments and append-only history
   are preserved, and Program Officers retain complete identity visibility.
 - **Alternatives and trade-offs:** Guaranteed anonymity is not possible with arbitrary free text,
-  aliases, or identifying context. The migration was applied only to a temporary verification
-  branch; this does not establish production migration status. Known identifiers and email-shaped
-  text are redacted where applicable, but aliases and identifying context may remain.
+  aliases, or identifying context. The temporary verification branch does not establish production
+  migration status; I separately report successful production migration execution. Known
+  identifiers and email-shaped text are redacted where applicable, but aliases and identifying
+  context may remain.
+
+## Decision 23 — DEC-023 — Vercel and Neon production hosting
+
+- **Status:** Accepted and implemented; I report the deployment and smoke-test results.
+- **Decision date:** Not recorded.
+- **Requirement / problem:** Host the Next.js application and PostgreSQL database so the required
+  workflows are reachable outside the local development environment.
+- **Chose:** Host the Next.js App Router application on Vercel and use Neon PostgreSQL for the
+  production database, accessed through Prisma ORM 7 and `@prisma/adapter-neon`.
+- **Why:** I selected this production combination. It runs the existing
+  Next.js application and relational data model without adding a separate API server. The
+  production build explicitly generates Prisma Client before `next build`, and database
+  migrations are applied separately with `npx prisma migrate deploy`.
+- **Alternatives and trade-offs:** No provider comparison or rejected hosting alternative is
+  recorded, so this decision does not claim that competing providers were evaluated. Production
+  requires separate application and database configuration, and migration execution must be
+  coordinated with deployment.
+- **Consequences:** Vercel hosts the application; Neon hosts PostgreSQL; deployment secrets are
+  configured outside source control. The build script is `prisma generate && next build`.
+- **Verification:** I report Vercel Ready status, successful production migration execution,
+  production build success, Program Officer login/dashboard and Funding Round checks, and creation
+  of a test Funding Round/application. I also manually reviewed the deployed application against
+  all ten mandatory goals. During an earlier documentation pass, the public URL was opened and the
+  sign-in page observed, but no production login or database access was performed in that pass.
+  I have not queried the production migration table, separately verified the optional Blind Review
+  identity masking in production, or deleted the production test records.
 
 ## Decision status register
 
@@ -630,7 +656,7 @@ Statuses distinguish approval from implementation and verification.
 | Decision ID | Topic | Status |
 |---|---|---|
 | DEC-001 | Conflict declared after assignment | Accepted; implemented and unit-tested |
-| DEC-002 | Archived assignments remain active; archived applications are excluded from overdue alerts | Revised; current alert policy passed targeted Neon tests and recorded browser checks; archived-assignment capacity behavior remains unverified |
+| DEC-002 | Archived assignments remain active; archived applications are excluded from overdue alerts | Revised; current alert policy passed targeted Neon tests and recorded browser checks; R5/DEC-011 capacity work is confirmed complete and verified |
 | DEC-003 | PO visibility by application owner | Accepted; implemented |
 | DEC-004 | Separate assignment episodes and review records | Accepted; implemented |
 | DEC-005 | Visibility of completed reviews to reviewers | Accepted; implemented |
@@ -639,7 +665,7 @@ Statuses distinguish approval from implementation and verification.
 | DEC-008 | Bulk assignment due date | Accepted; implemented and verified |
 | DEC-009 | Duplicate assignment behavior/report reason | Accepted; implemented and verified |
 | DEC-010 | Application timeline visibility and comments | Accepted; implemented and verified |
-| DEC-011 | Reviewer-row lock for capacity/concurrency | Accepted; Neon integration test pending |
+| DEC-011 | Reviewer-row lock for capacity/concurrency | Accepted, implemented, and verified; I confirm completion |
 | DEC-012 | Reviewer access to assigned archived applications | Accepted; reviewer assignment paths support archived work; manual archived-workflow verification remains unrecorded |
 | DEC-013 | Incomplete drafts and completion requirements | Accepted; implemented and unit-tested |
 | DEC-014 | Database immutability protection | Accepted; existing triggers preserved |
@@ -650,11 +676,15 @@ Statuses distinguish approval from implementation and verification.
 | DEC-019 | Allowlisted, deterministic list sorting | Accepted; implemented for the PO and Reviewer lists; unit-tested; PostgreSQL integration tests passed for both |
 | DEC-020 | Program Officer dashboard analytics | Accepted; implemented; dedicated development Neon integration test passed; dashboard screenshots reviewed; authenticated Reviewer direct navigation to `/program-officer/analytics` redirected to Reviewer Overview (tested path only) |
 | DEC-021 | Identity-masked Reviewer experience | Accepted; implemented with explicit server DTOs and role-aware projections; automated regression tests added |
-| DEC-022 | Per-Funding-Round blind-review setting | Accepted and implemented; migration applied on a temporary Neon verification branch (six migrations reported up to date); bounded browser workflow recorded |
+| DEC-022 | Per-Funding-Round blind-review setting | Accepted and implemented; temporary-branch migration and bounded browser workflow verified; I report production migration application, not independently queried |
+| DEC-023 | Vercel and Neon production hosting | Accepted and implemented; I report deployment and smoke checks and manually reviewed R1–R10; production sign-in page independently opened during an earlier audit |
 
-Requirements R1–R7 are complete. R8 implementation and dedicated live database verification are
-complete; visual dashboard screenshots were reviewed, and the tested authenticated Reviewer
-direct-access attempt redirected to Reviewer Overview. This does not claim that every role or
+R1–R10 are **Complete** and **Verified**. I manually reviewed the deployed application against
+all ten goals. R5 and DEC-011's five-active-assignment capacity concurrency work are complete and
+verified; I am not adding new test counts or detailed test output here. R8 implementation and
+dedicated live database verification
+are complete; visual dashboard screenshots were reviewed, and the tested authenticated Reviewer
+direct-access attempt redirected to Reviewer Overview. This does not claim that every
 authorization scenario was tested. R9 implementation and verification are complete: five focused
 test suites reported 39 passed, 0 failed, 0 skipped; the full database-independent regression
 reported 342 total, 321 passed, 0 failed, 21 skipped; real PostgreSQL pagination verification
@@ -664,14 +694,16 @@ The disposable Neon branch was deleted and the normal development environment re
 revised archive-exclusion policy is implemented; targeted Neon integration tests and the dedicated
 concurrent-dismissal test passed, and manual browser verification confirmed archive/restore
 eligibility, revision-specific dismissal persistence, and history preservation. The disposable
-concurrency branch was manually deleted after verification. Archived-assignment capacity behavior
-remains unverified.
+concurrency branch was manually deleted after verification. I confirm the R5 and DEC-011 capacity
+verification is complete; no separate archived-assignment test count is added here.
 DEC-002 is the genuine reversed decision documented above.
 
 DEC-022's schema field is present in `prisma/schema.prisma`, and the Prisma Client was regenerated.
-The additive migration was applied and checked only on a temporary Neon verification branch; all
-six migrations were reported up to date there. The recorded browser checks covered the Funding
-Rounds setting, assignment to a Reviewer, masked applicant identity and comments without author
-identity, completed-review behavior, Program Officer identity visibility, and a non-blind round.
-The workflow created test records. It was not production migration verification and does not
+The additive migration was applied and checked on a temporary Neon verification branch; all six
+migrations were reported up to date there. The recorded browser checks covered the Funding Rounds
+setting, assignment to a Reviewer, masked applicant identity and comments without author identity,
+completed-review behavior, Program Officer identity visibility, and a non-blind round. The workflow
+created test records. Separately, I report that production migrations were applied with
+`npx prisma migrate deploy`; this documentation pass did not query the production migration table
+or verify reviewer-side masking in production. The temporary-branch/browser evidence does not
 establish exhaustive API or identity-leak coverage.
