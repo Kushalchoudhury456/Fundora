@@ -8,6 +8,7 @@ import type { TimelineCursor } from "./validation";
 export type TimelinePrincipal = {
   id: string;
   displayName: string;
+  email: string;
   role: UserRole;
 };
 
@@ -33,7 +34,7 @@ export type TimelineEventView =
   | (TimelineEventBase & {
       type: typeof TimelineEventType.COMMENT;
       comment: string;
-      authorDisplayName: string;
+      authorDisplayName?: string;
     });
 
 export type TimelinePage = {

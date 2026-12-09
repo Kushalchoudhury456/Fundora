@@ -1,8 +1,9 @@
 # Database schema
 
-`prisma/schema.prisma` contains the approved models and validates with Prisma 7.10.1. The initial
-schema, Session, application timeline enum, and COI notification migrations are applied to Neon.
-Accepted product choices are in
+`prisma/schema.prisma` contains the implemented models and validates with Prisma 7.10.1. Migration
+status is branch-specific: on December 9, 2026, the additive blind-review migration was applied to
+a temporary Neon verification branch, where all six migrations were reported up to date. This is
+not production migration verification. Accepted product choices are in
 [decisions.md](decisions.md); pending behavior and workflow code are summarized in
 [architecture.md](architecture.md).
 
@@ -26,9 +27,21 @@ reviewer/assigner assignment roles, reviews, conflicts, timeline actors, alert d
 Program Officer notifications.
 Hard deletes are restricted by referencing relations.
 
+### `Session`
+
+`id UUID`, `userId UUID`, unique `tokenHash CHAR(64)`, `createdAt TIMESTAMPTZ`,
+`expiresAt TIMESTAMPTZ`, and nullable `revokedAt TIMESTAMPTZ`. Each session belongs to one user;
+the `(userId, expiresAt)` index supports session lookup. The model was added by
+`20261207070409_add_sessions`.
+
 ### `FundingRound`
 
-`id UUID`, unique `name TEXT`, `createdAt TIMESTAMPTZ`; one-to-many with `GrantApplication`.
+`id UUID`, unique `name TEXT`, `blindReviewEnabled BOOLEAN NOT NULL DEFAULT false`, and
+`createdAt TIMESTAMPTZ`; one-to-many with `GrantApplication`. Program Officers configure the
+setting independently for each round. Existing rounds receive `false` when the additive migration
+is applied. Migration `20261209135247_add_funding_round_blind_review` adds this column with the
+database default; it was applied only to the temporary Neon verification branch noted above.
+Production migration status is not verified.
 
 ### `GrantApplication`
 
@@ -110,7 +123,8 @@ support the Program Officer view; foreign keys preserve the related history.
 - `User` (PO) 1-to-many owned applications and assigned/decided records; `FundingRound`
   1-to-many applications.
 - Application and reviewer have many assignment episodes over time, but at most one active
-  episode (`removedAt IS NULL AND completedAt IS NULL`); a partial unique SQL index is pending.
+  episode (`removedAt IS NULL AND completedAt IS NULL`); a partial unique SQL index exists in
+  PostgreSQL but is not represented in the Prisma schema.
 - Application and reviewer have at most one review and one conflict declaration, each protected
   by a Prisma unique constraint.
 - Applications have many timeline events and notifications; events reference one actor and
@@ -141,9 +155,9 @@ and dismissal key; ordinary indexes; assignment history and due-date revision fi
 - Decision-field consistency check (a Decided application must have an outcome, timestamp, and
   deciding PO; undecided applications must not).
 - Nonblank conflict reason and assignment lifecycle protections.
-- The allowed status-transition graph is enforced by the shared server-side lifecycle service,
-  not by an additional schema trigger. Its status API and the future assignment operation must
-  use the transaction-bound helper.
+-   The allowed status-transition graph is enforced by the shared server-side lifecycle service,
+  not by an additional schema trigger. Its status API and assignment creation use the
+  transaction-bound helper.
 
 **Implemented application transactions and server validation:** review completion and its
 assignment episode update are atomic; COI declaration, incomplete-assignment removal, timeline
@@ -153,8 +167,10 @@ Officer review and notification reads are owner-scoped. Lifecycle transitions lo
 application row, check the current status and owner, count completed reviews before a decision,
 update decision fields, and append `STATUS_CHANGED` in one interactive transaction. The
 transaction also conditionally updates the expected current status as a concurrency backstop.
-R4 required no schema change or migration. Assignment capacity, due-date changes, and other
-future workflows remain unimplemented.
+R4 required no schema change or migration. Assignment capacity is enforced by application
+transactions and locking rather than a Prisma constraint; its dedicated concurrency verification
+remains outstanding under DEC-011. Due-date updates, assignment workflows, and overdue alerts are
+implemented.
 
 ## Validation and remaining work
 
@@ -165,8 +181,11 @@ npx prisma format --config prisma7.config.ts
 npx prisma validate --config prisma7.config.ts
 ```
 
-Both commands succeeded. The COI notification migration was deployed and `prisma migrate status`
-reported the database up to date. Unit tests cover review validation, authorization, draft and
-completion behavior, COI edge cases, lifecycle transitions, transactional rollback, and owner
-scoping. The opt-in Neon integration suite verifies transaction rollback and application-row
-locking for the lifecycle transition.
+Both commands succeeded in the recorded validation. The COI notification migration was recorded
+as applied to Neon during its implementation stage; the current branch for that historical status
+is not specified here. The blind-review migration status was checked on the temporary verification
+branch only, where all six migrations were reported up to date. No production migration status is
+recorded. Unit tests cover review validation, authorization, draft and completion behavior, COI
+edge cases, lifecycle transitions, transactional rollback, and owner scoping. The opt-in Neon
+integration suite verifies transaction rollback and application-row locking for the lifecycle
+transition.

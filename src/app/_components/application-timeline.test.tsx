@@ -139,6 +139,21 @@ test("renders comment content only as escaped text", () => {
   assert.doesNotMatch(html, /dangerouslySetInnerHTML/);
 });
 
+test("renders reviewer-visible comments without author identity", () => {
+  const html = renderView({
+    events: [
+      {
+        type: TimelineEventType.COMMENT,
+        createdAt,
+        comment: "A redacted shared update.",
+      },
+    ],
+  });
+
+  assert.match(html, /A redacted shared update\./);
+  assert.doesNotMatch(html, /Program Officer|Reviewer Name|reviewer@example\.test/);
+});
+
 test("validates blank and oversized comments and accepts the 5000-character limit", () => {
   assert.equal(validateTimelineComment("  \n "), "Enter a comment.");
   assert.equal(validateTimelineComment("x".repeat(5_000)), null);

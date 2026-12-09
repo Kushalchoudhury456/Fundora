@@ -12,10 +12,10 @@ const roundId = "00000000-0000-4000-8000-000000000040";
 const query: ReviewerAssignmentListQuery = {
   page: 2,
   pageSize: 10,
-  search: "green & co",
+  search: roundId,
   fundingRoundId: roundId,
   status: "UNDER_REVIEW",
-  sort: "organizationName",
+  sort: "applicationReference",
   direction: "desc",
 };
 
@@ -26,9 +26,9 @@ test("reviewer assignment links preserve search, filters, sort and page size", (
   assert.deepEqual(Object.fromEntries(url.searchParams), {
     page: "3",
     pageSize: "10",
-    sort: "organizationName",
+    sort: "applicationReference",
     direction: "desc",
-    search: "green & co",
+    search: `APP-${roundId}`,
     fundingRoundId: roundId,
     status: "UNDER_REVIEW",
   });
@@ -50,7 +50,9 @@ test("reviewer assignment controls render pagination links that keep the view", 
   assert.match(html, /Page 2 of 4/);
   assert.match(html, /Previous/);
   assert.match(html, /Next/);
-  assert.match(html, /page=3[^"]*sort=organizationName/);
+  assert.match(html, /page=3[^"]*sort=applicationReference/);
+  assert.match(html, /Search assignments/);
+  assert.match(html, /identity searches only match rounds without blind review/i);
   assert.match(html, /Spring Round/);
   assert.doesNotMatch(html, /reviewerId/);
 });

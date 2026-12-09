@@ -261,3 +261,31 @@ documentation. I made the product decisions, reviewed the changes, and performed
 verification. The related test counts, browser checks, corrections, and remaining limits are
 recorded in [docs/daily-progress-log.md](daily-progress-log.md) and
 [docs/engineering-journal.md](engineering-journal.md).
+
+## Implement and verify per-Funding-Round Blind Review — December 9, 2026
+
+I asked the AI agent to add an optional Blind Review setting for each Funding Round, defaulting to
+`false`, with Program Officer controls and server-side enforcement across reviewer-facing
+assignment lists, application details, completed reviews, comments, and timelines. I required
+stored comments and append-only history to remain unchanged, Program Officers to retain full
+identity visibility, non-blind rounds to preserve their usual reviewer experience, and tests for
+the identity projections and toggle behavior. I also asked that the documentation distinguish
+identity reduction from guaranteed anonymity.
+
+The implementation added the `FundingRound.blindReviewEnabled` field, Funding Round management
+page and APIs, reviewer-specific projections, and read-time comment/timeline redaction. Reviewer
+responses omit author metadata; applicant organization/contact details are omitted on blind rounds,
+while normal rounds keep the existing identity-visible experience. Known identifiers are matched
+case-insensitively and email-shaped text is redacted in blind comments. The schema has no
+structured contact-name field, and aliases or contextual details in free text can still reveal
+identity.
+
+The focused implementation test run reported 63 total, 63 passed, 0 failed, and 0 skipped. Two
+later full database-free runs were separate: 402 total (378 passed, 24 skipped) and 388 total
+(364 passed, 24 skipped). TypeScript, targeted ESLint, and production-build checks passed as
+recorded in the progress log. I generated and applied the migration on a temporary Neon
+verification branch; status there reported all six migrations up to date. In the browser, I enabled
+the setting on a test round, assigned a test application, checked the Reviewer's masked identity
+and comments without author identity and completed-review behavior, confirmed Program Officer
+identity visibility, and checked a non-blind round. This created test records and was not a
+production deployment or exhaustive API/security verification.

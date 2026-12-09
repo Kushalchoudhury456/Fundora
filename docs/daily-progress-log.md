@@ -73,7 +73,7 @@ approved metric definitions. The queries scope application data to the authentic
 Officer, return aggregate-only data, preserve Decimal precision for the requested-amount sum, and
 provide all eight Monday-start UTC decision weeks. I added focused service and mocked-repository
 tests and registered both test files in `package.json`. The R8 decision semantics and this prompt's
-purpose are recorded in `docs/decisions.md` and `docs/copilot-prompts.md`.
+purpose are recorded in `docs/decisions.md` and `docs/ai-prompts.md`.
 
 Verification: the focused analytics tests reported 15 passed, 0 failed, 0 skipped. The complete
 `npm test` run reported 287 total, 268 passed, 0 failed, and 19 skipped opt-in Neon integration
@@ -571,3 +571,100 @@ shown for an active application and suppressed while archived; restoration made 
 revision eligible again. A dismissal remained effective through archive and restore for that same
 revision, while a new overdue due-date revision became eligible. Assignment and completed-review
 history remained intact.
+
+## Initial identity-masked reviewer implementation (pre-toggle stage)
+
+I implemented reviewer-specific server DTOs for assignment details, active assignments, and
+completed reviews. Reviewer-facing lists display, search, and sort by a stable generic application
+reference instead of applicant organization identity; round/status filters, pagination, and
+session-derived access remain unchanged. Program Officer views, APIs, search, and CSV exports keep
+their full-data projections.
+
+Reviewer timeline comments and reviewer review comments redact exact known organization names and
+contact email addresses. Shared timeline comments also redact the author's known name and email,
+and reviewer responses omit author metadata. Original comment text and actor identity remain
+unchanged in append-only storage. The schema has no structured contact-name field, and arbitrary
+free text may still reveal identity; the feature is identity-masked/blind review, not a guarantee
+of anonymity. At this initial implementation stage, no database records, schema, migrations, or
+environment files were changed.
+
+The current generic-reference search/sort behavior supersedes the earlier R6 notes describing
+organization-name search and sorting; those notes remain as historical implementation evidence.
+
+## Per-Funding-Round blind-review extension — implementation-stage record
+
+At this implementation checkpoint, I added `FundingRound.blindReviewEnabled Boolean @default(false)`
+to the Prisma schema and generated the Prisma client without connecting to a database. The
+Program Officer-only Funding Rounds page and APIs create and update the setting independently per
+round. Existing rounds were intended to retain standard identity-visible Reviewer behavior.
+
+Reviewer assignment and completed-review DTOs now include applicant organization/contact details
+only for non-blind rounds. Blind-round assignment search is reference-only, and organization sorting
+falls back to generic-reference order whenever blind assignments are part of the filtered result.
+Reviewer timeline and review comments are projected at read time: blind mode redacts known
+applicant identifiers and email-shaped text; reviewer-facing comments in either mode omit author
+metadata and mask known author names/emails. Stored comments, append-only timeline history,
+Program Officer information, assignment eligibility, COI, scoring, and completion behavior were
+not changed. Blind review reduces identity exposure but cannot guarantee anonymity because free text
+may contain aliases or identifying context.
+
+At this implementation checkpoint, the focused funding-round, reviewer-projection, timeline,
+navigation, and form tests passed (63 total, 63 passed, 0 failed, 0 skipped). A full database-free
+`npm test` run reported 402 total, 378 passed, 0 failed, and 24 skipped; database integration tests
+were disabled. `npx tsc --noEmit`, targeted ESLint, and `npm run build` passed. The build initially
+identified a missing Suspense boundary on the new authenticated page; after applying the installed
+Next.js Cache Components pattern, the production build passed. `npx prisma generate` passed.
+
+At that earlier checkpoint, the additive migration had not been generated or applied, and
+Funding-Round and Reviewer browser verification was still pending. That was the status at the time,
+not the later verification status recorded below. A separate subsequent database-free full test run
+reported 388 total, 364 passed, 0 failed, and 24 skipped. `npx tsc --noEmit`, targeted ESLint on
+changed TypeScript files, and `npm run build` passed for that run. The available browser session
+then was signed in as a Program Officer, so that run did not verify Reviewer browser behavior or
+change application records. The test totals above belong to their respective runs and are not
+combined.
+
+## Reviewer assignment layout and R8 analytics verification — December 9, 2026
+
+I verified in the browser that the Reviewer and Due date controls in the Reviewer assignments
+section of the Program Officer Applications workflow align on the same row. This was a verification
+only; I made no application-code change.
+
+I checked Dashboard Analytics against the current Program Officer application records using
+read-only database queries:
+
+- Open applications: 8.
+- Overdue applications: 4 (3 active and 1 archived).
+- Decision-ready applications: 1.
+- Amount requested this month: $25,000.00.
+- Status counts: Submitted 2, Assigned 3, Under review 3, Decided 4.
+- Funding-round application counts: 3, 4, 4, and 1.
+- Weekly decisions were checked against the underlying decision records in all eight Monday-start
+  UTC buckets.
+
+The monthly amount independently matched an SQL aggregate. Status and funding-round counts each
+reconcile to the same 12 active applications. The dashboard overdue metric includes archived
+applications; this is the documented DEC-020 behavior and a minor UX clarity observation when
+comparing it with the active Applications view. No application code, database records, schema,
+migrations, or configuration were changed for this layout and analytics verification. Deployment
+and final submission remain outstanding.
+
+## Blind-review migration and browser verification — December 9, 2026
+
+I generated and applied the additive blind-review migration to a temporary Neon verification
+branch. I checked migration status and confirmed that all six migrations were up to date. This was
+temporary verification work, not a production deployment.
+
+I tested the Program Officer Funding Rounds page in the browser, enabled blind review for a test
+funding round, and assigned a test application to a Reviewer. In the tested Reviewer flow, the
+applicant identity was masked and comments appeared without author identity. I also checked
+completed-review behavior. The Program Officer retained visibility of applicant and reviewer
+identities, while a non-blind round retained the normal identity-visible Reviewer experience.
+
+The migration and browser checks used a temporary verification branch and test data; this workflow
+therefore did create test records. I am not claiming that the temporary branch remains available,
+that the same checks were performed in production, or that every API and possible identity leak was
+exhaustively tested. Blind review reduces identity exposure but cannot guarantee anonymity because
+free-text comments may reveal identity through aliases or contextual details. The automated test
+runs and their distinct totals remain recorded above; I am not adding or combining test results in
+this verification entry.

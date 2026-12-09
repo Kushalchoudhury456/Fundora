@@ -5,7 +5,6 @@ import { useState } from "react";
 
 type ConflictDeclarationFormProps = {
   applicationId: string;
-  organizationName: string;
 };
 
 function getErrorMessage(value: unknown): string {
@@ -22,7 +21,6 @@ function getErrorMessage(value: unknown): string {
 
 export function ConflictDeclarationForm({
   applicationId,
-  organizationName,
 }: ConflictDeclarationFormProps) {
   const router = useRouter();
   const [reason, setReason] = useState("");
@@ -37,7 +35,7 @@ export function ConflictDeclarationForm({
     }
     if (
       !window.confirm(
-        `Declare a conflict of interest for "${organizationName}"? You will lose access to this application.`,
+        "Declare a conflict of interest for this application? You will lose access to this application.",
       )
     ) {
       return;

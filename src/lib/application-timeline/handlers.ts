@@ -83,6 +83,7 @@ function toTimelinePrincipal(user: AuthenticatedUser): TimelinePrincipal {
   return {
     id: user.id,
     displayName: user.displayName,
+    email: user.email,
     role: user.role,
   };
 }

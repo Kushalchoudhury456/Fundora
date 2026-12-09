@@ -139,7 +139,9 @@ function makeHandlers(options: {
             type: TimelineEventType.COMMENT,
             createdAt: "2026-12-08T16:19:03.123Z",
             comment,
-            authorDisplayName: principal.displayName,
+            ...(principal.role === UserRole.PROGRAM_OFFICER
+              ? { authorDisplayName: principal.displayName }
+              : {}),
           };
     },
   };
@@ -188,6 +190,7 @@ test("GET returns the owner timeline using identity from the authenticated sessi
     principal: {
       id: programOfficer.id,
       displayName: programOfficer.displayName,
+      email: programOfficer.email,
       role: UserRole.PROGRAM_OFFICER,
     },
     applicationId: APPLICATION_ID,
@@ -216,6 +219,40 @@ test("GET permits a Reviewer session and parses its opaque cursor", async () => 
   assert.equal(calls.read?.principal.id, reviewer.id);
   assert.equal(calls.read?.principal.role, UserRole.REVIEWER);
   assert.deepEqual(calls.read?.cursor, cursor);
+});
+
+test("reviewer timeline API keeps comments anonymous and identity-masked", async () => {
+  const reviewerPage: TimelinePage = {
+    events: [
+      {
+        type: TimelineEventType.COMMENT,
+        createdAt: "2026-12-08T16:19:03.123456Z",
+        comment: "[redacted] from [redacted].",
+      },
+    ],
+    nextCursor: null,
+  };
+  const { handlers } = makeHandlers({
+    user: reviewer,
+    repositoryOverrides: {
+      async listEvents() {
+        return reviewerPage;
+      },
+    },
+  });
+
+  const response = await handlers.getTimeline(
+    request(TIMELINE_PATH, "GET"),
+    context(),
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(body, reviewerPage);
+  assert.doesNotMatch(
+    JSON.stringify(body),
+    /Program Officer|Reviewer Name|officer@fundora\.test|reviewer@fundora\.test|authorDisplayName|actorId|reviewerId/,
+  );
 });
 
 test("GET returns a non-disclosing not-found response for unauthorized applications", async () => {
@@ -280,6 +317,7 @@ test("POST appends a comment with the session actor and trimmed comment", async 
     principal: {
       id: reviewer.id,
       displayName: reviewer.displayName,
+      email: reviewer.email,
       role: UserRole.REVIEWER,
     },
     applicationId: APPLICATION_ID,
@@ -290,7 +328,6 @@ test("POST appends a comment with the session actor and trimmed comment", async 
       type: TimelineEventType.COMMENT,
       createdAt: "2026-12-08T16:19:03.123Z",
       comment: "Shared update",
-      authorDisplayName: reviewer.displayName,
     },
   });
 });
@@ -352,7 +389,7 @@ test("GET and POST deny removed, completed, and conflicted Reviewer assignments"
         calls.eventCreates += 1;
         return {
           createdAt: new Date("2026-12-08T16:19:03.123Z"),
-          actor: { displayName: reviewer.displayName },
+          actor: { displayName: reviewer.displayName, email: reviewer.email },
         };
       },
     },

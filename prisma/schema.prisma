@@ -85,9 +85,10 @@ model Session {
 }
 
 model FundingRound {
-  id        String   @id @default(uuid()) @db.Uuid
-  name      String   @unique @db.Text
-  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  id                 String   @id @default(uuid()) @db.Uuid
+  name               String   @unique @db.Text
+  blindReviewEnabled Boolean  @default(false)
+  createdAt          DateTime @default(now()) @db.Timestamptz(6)
 
   applications GrantApplication[]
 

@@ -23,6 +23,11 @@ persistence through archive and restore for the same revision, eligibility after
 due-date revision, and preservation of assignment and completed-review history. Archived-assignment
 capacity behavior remains unverified.
 
+DEC-022's per-Funding-Round blind-review extension is implemented. Its additive migration was
+applied to a temporary Neon verification branch, where migration status reported all six
+migrations up to date. The bounded browser workflow is recorded below. This does not verify
+production migration status or claim exhaustive API or identity-leak testing.
+
 ## Decision 1 — DEC-001 — Handling a conflict declared after assignment
 
 - **Status:** Accepted and implemented; review/COI behavior covered by unit tests
@@ -220,7 +225,8 @@ capacity behavior remains unverified.
 
 ## Decision 7 — DEC-007 — Funding decision fields
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted and implemented in reviewer assignment paths; manual archived-workflow
+  verification remains unrecorded.
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** A PO must record a funding decision, but the assignment does not
   specify its values or additional fields.
@@ -283,8 +289,9 @@ capacity behavior remains unverified.
   `(createdAt DESC, id DESC)` keyset pagination. Encrypt versioned cursors with AES-256-GCM,
   a random nonce, and application/order-bound authenticated data; use the deployment-managed
   32-byte base64url `APPLICATION_TIMELINE_CURSOR_ENCRYPTION_KEY` consistently across app instances.
-  Return explicit allowlisted projections, with generic assignment/removal events and only the
-  comment author's display name.
+  Return explicit allowlisted projections, with generic assignment/removal events. Program
+  Officers see the comment author's display name; Reviewer projections omit author metadata and
+  redact known applicant and commenter identities.
 - **Alternatives considered:** Displaying other stored event types, returning raw event payloads
   or internal identifiers in display
   projections or client-readable cursors, allowing reviewers to read after their assignment
@@ -560,6 +567,61 @@ capacity behavior remains unverified.
   point. The amount is not a JavaScript floating-point value; the UI presents it as USD through
   the shared exact-string formatter, while the backend contract remains unchanged.
 
+## Decision 21 — DEC-021 — Identity-masked reviewer experience
+
+- **Status:** Accepted; the identity-masking baseline is implemented. See DEC-022 for the
+  per-round setting and temporary-branch migration verification.
+- **Requirement / problem:** Reduce reviewer exposure to applicant identities and peer/Program
+  Officer authorship without disabling assignment workflows, reviews, comments, timeline history,
+  or Program Officer oversight.
+- **Chose:** Use explicit reviewer DTOs, stable generic application references, and read-time
+  projections. Redact known comment-author names/emails from reviewer-visible text and omit
+  reviewer-visible author metadata. Preserve original comments and actor identity in append-only
+  history for internal audit and Program Officer views.
+- **Rejected:** Frontend-only masking, deleting or rewriting stored timeline history, disabling
+  comments, and claiming guaranteed anonymity through arbitrary free-text redaction.
+- **Why:** Server-side projections prevent structured identity fields and author metadata from
+  entering reviewer responses while preserving the existing server-side authorization and
+  append-only audit model. Applicant identity handling is configured per Funding Round under
+  DEC-022. The schema has no structured contact-name field, and aliases or contextual details in
+  free text can remain, so the feature is identity-masked/blind review rather than guaranteed
+  anonymity.
+- **Alternatives and trade-offs:** NLP or heuristic redaction could catch more unstructured
+  references but is not reliable enough to promise anonymity. Known values are matched
+  case-insensitively; email-shaped strings are redacted in blind rounds. Aliases and indirect clues
+  may remain.
+
+## Decision 22 — DEC-022 — Per-Funding-Round blind-review setting
+
+- **Status:** Accepted and implemented. The additive migration was applied to a temporary Neon
+  verification branch, where migration status reported all six migrations up to date. The
+  bounded Program Officer/Reviewer browser workflow is recorded below; production migration
+  status and exhaustive API or identity-leak testing are not claimed.
+- **Requirement / problem:** Allow Program Officers to choose applicant identity visibility
+  independently for each Funding Round without changing existing round behavior or weakening
+  reviewer assignment, COI, review, comment, or timeline workflows.
+- **Chose:** Add `FundingRound.blindReviewEnabled Boolean @default(false)` and a Program Officer-only
+  Funding Rounds management page/API. Reviewer repositories read the flag on each request. Blind
+  rounds omit applicant organization/contact data, restrict identity search, use generic
+  application-reference sorting when blind rows are present, and redact known applicant values and
+  email-shaped free text at response time. Standard rounds retain the prior identity-visible
+  reviewer experience. Reviewer-facing comments always omit author metadata and mask known author
+  names/emails, regardless of applicant-blind mode. Program Officer projections and stored history
+  remain complete.
+- **Rejected:** A global toggle, UI-only hiding, applicant-identity sorting/search on blind rows,
+  and rewriting comments or append-only timeline history.
+- **Why:** Per-round configuration lets a program choose a review policy that fits its process.
+  The false default preserves existing behavior when the additive migration is applied; server-side
+  query and DTO projections enforce the policy for APIs as well as pages.
+- **Consequences:** Each Funding Round stores its own setting. Existing rounds receive `false`
+  from the migration default, while Program Officers can enable or disable the option per round.
+  Reviewer-facing responses apply the persisted setting; stored comments and append-only history
+  are preserved, and Program Officers retain complete identity visibility.
+- **Alternatives and trade-offs:** Guaranteed anonymity is not possible with arbitrary free text,
+  aliases, or identifying context. The migration was applied only to a temporary verification
+  branch; this does not establish production migration status. Known identifiers and email-shaped
+  text are redacted where applicable, but aliases and identifying context may remain.
+
 ## Decision status register
 
 The original five numbered prompts above are retained. The concrete decisions are recorded below;
@@ -568,7 +630,7 @@ Statuses distinguish approval from implementation and verification.
 | Decision ID | Topic | Status |
 |---|---|---|
 | DEC-001 | Conflict declared after assignment | Accepted; implemented and unit-tested |
-| DEC-002 | Archived assignments remain active; archived applications are excluded from overdue alerts | Revised; current alert policy passed targeted Neon tests; browser and capacity verification remain outstanding |
+| DEC-002 | Archived assignments remain active; archived applications are excluded from overdue alerts | Revised; current alert policy passed targeted Neon tests and recorded browser checks; archived-assignment capacity behavior remains unverified |
 | DEC-003 | PO visibility by application owner | Accepted; implemented |
 | DEC-004 | Separate assignment episodes and review records | Accepted; implemented |
 | DEC-005 | Visibility of completed reviews to reviewers | Accepted; implemented |
@@ -578,7 +640,7 @@ Statuses distinguish approval from implementation and verification.
 | DEC-009 | Duplicate assignment behavior/report reason | Accepted; implemented and verified |
 | DEC-010 | Application timeline visibility and comments | Accepted; implemented and verified |
 | DEC-011 | Reviewer-row lock for capacity/concurrency | Accepted; Neon integration test pending |
-| DEC-012 | Reviewer access to assigned archived applications | Accepted |
+| DEC-012 | Reviewer access to assigned archived applications | Accepted; reviewer assignment paths support archived work; manual archived-workflow verification remains unrecorded |
 | DEC-013 | Incomplete drafts and completion requirements | Accepted; implemented and unit-tested |
 | DEC-014 | Database immutability protection | Accepted; existing triggers preserved |
 | DEC-015 | Transactional three-review decision threshold | Accepted; implemented and unit/Neon tested |
@@ -587,6 +649,8 @@ Statuses distinguish approval from implementation and verification.
 | DEC-018 | Application-before-reviewer lock ordering | Accepted; R5 transaction contract |
 | DEC-019 | Allowlisted, deterministic list sorting | Accepted; implemented for the PO and Reviewer lists; unit-tested; PostgreSQL integration tests passed for both |
 | DEC-020 | Program Officer dashboard analytics | Accepted; implemented; dedicated development Neon integration test passed; dashboard screenshots reviewed; authenticated Reviewer direct navigation to `/program-officer/analytics` redirected to Reviewer Overview (tested path only) |
+| DEC-021 | Identity-masked Reviewer experience | Accepted; implemented with explicit server DTOs and role-aware projections; automated regression tests added |
+| DEC-022 | Per-Funding-Round blind-review setting | Accepted and implemented; migration applied on a temporary Neon verification branch (six migrations reported up to date); bounded browser workflow recorded |
 
 Requirements R1–R7 are complete. R8 implementation and dedicated live database verification are
 complete; visual dashboard screenshots were reviewed, and the tested authenticated Reviewer
@@ -597,7 +661,17 @@ reported 342 total, 321 passed, 0 failed, 21 skipped; real PostgreSQL pagination
 against the disposable Neon branch passed 13 checks; and browser verification included the Load
 Older action. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` passed.
 The disposable Neon branch was deleted and the normal development environment restored. R10's
-revised archive-exclusion policy is implemented, and targeted Neon integration tests and the
-dedicated concurrent-dismissal test passed; the disposable concurrency branch was manually deleted
-after verification. Current-policy archive/restore browser verification remains outstanding.
+revised archive-exclusion policy is implemented; targeted Neon integration tests and the dedicated
+concurrent-dismissal test passed, and manual browser verification confirmed archive/restore
+eligibility, revision-specific dismissal persistence, and history preservation. The disposable
+concurrency branch was manually deleted after verification. Archived-assignment capacity behavior
+remains unverified.
 DEC-002 is the genuine reversed decision documented above.
+
+DEC-022's schema field is present in `prisma/schema.prisma`, and the Prisma Client was regenerated.
+The additive migration was applied and checked only on a temporary Neon verification branch; all
+six migrations were reported up to date there. The recorded browser checks covered the Funding
+Rounds setting, assignment to a Reviewer, masked applicant identity and comments without author
+identity, completed-review behavior, Program Officer identity visibility, and a non-blind round.
+The workflow created test records. It was not production migration verification and does not
+establish exhaustive API or identity-leak coverage.

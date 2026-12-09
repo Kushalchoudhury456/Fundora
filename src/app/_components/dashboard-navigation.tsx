@@ -31,6 +31,12 @@ const navigationIcons: Record<DashboardNavigationIcon, React.ReactNode> = {
       <path d="M14 3.75v4h4M10 12h5M10 15.5h5" />
     </>
   ),
+  rounds: (
+    <>
+      <path d="M4 6.5 12 3l8 3.5-8 3.5z" />
+      <path d="m4 11.5 8 3.5 8-3.5M4 16.5l8 3.5 8-3.5" />
+    </>
+  ),
   assignments: (
     <>
       <rect x="5" y="4.5" width="14" height="16" rx="2" />

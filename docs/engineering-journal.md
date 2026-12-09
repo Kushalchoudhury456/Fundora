@@ -545,3 +545,49 @@ dismissal remains effective for the due-date revision that was dismissed, while 
 date can surface a new alert; restoring a future date removes the alert from the overdue list.
 This is manual browser verification of this scenario only. It does not establish that all R10
 requirements are complete, and I am not claiming production deployment or a full regression run.
+
+**December 9, 2026 — Reviewer assignment layout and R8 analytics verification.** I verified in
+the browser that the Reviewer and Due date controls in the Reviewer assignments section of the
+Program Officer Applications workflow align on the same row. This was a verification only; I made
+no application-code change.
+
+I compared Dashboard Analytics with the current Program Officer records using read-only database
+queries. The observed results were 8 open applications, 4 overdue applications (3 active and 1
+archived), 1 decision-ready application, and $25,000.00 requested this month. Status counts were
+Submitted 2, Assigned 3, Under review 3, and Decided 4. Funding-round counts were 3, 4, 4, and 1.
+The status and funding-round totals each reconcile to 12 active applications. The monthly amount
+matched an independent SQL aggregate, and I checked the eight weekly decision buckets against the
+underlying decision records.
+
+The overdue dashboard metric includes archived applications, as documented in DEC-020. This is a
+minor UX clarity observation because the active Applications view excludes archived records; it
+does not indicate a calculation error. For this layout and analytics verification, I made no
+application-code, database-record, schema, migration, or configuration changes, and I did not
+commit or push.
+
+**December 9, 2026 — Per-Funding-Round blind review and verification.** I implemented the
+`FundingRound.blindReviewEnabled` setting with a default of `false`, the Program Officer Funding
+Rounds controls and APIs, and reviewer-specific identity-masked projections. Program Officers
+retain full identity visibility; non-blind rounds retain the normal identity-visible Reviewer
+experience. Blind review reduces identity exposure, but free-text comments may still reveal
+identity through aliases or contextual details, so I do not describe it as guaranteed anonymity.
+
+At the implementation checkpoint, the focused funding-round, reviewer-projection, timeline,
+navigation, and form tests reported 63 total, 63 passed, 0 failed, and 0 skipped. A separate
+database-free `npm test` run reported 402 total, 378 passed, 0 failed, and 24 skipped. `npx tsc
+--noEmit`, targeted ESLint, `npm run build`, and `npx prisma generate` passed. A later, separate
+database-free full `npm test` run reported 388 total, 364 passed, 0 failed, and 24 skipped;
+`npx tsc --noEmit`, targeted ESLint, and `npm run build` passed for that run. I retain these as
+separate test runs rather than combining their counts.
+
+I subsequently generated and applied the additive migration on a temporary Neon verification
+branch and checked migration status; all six migrations were up to date. In the browser, I tested
+the Program Officer Funding Rounds page, enabled blind review on a test round, assigned a test
+application to a Reviewer, and checked the Reviewer view for masked applicant identity and comments
+without author identity. I checked completed-review behavior, confirmed the Program Officer retained
+applicant and reviewer identity visibility, and confirmed that a non-blind round retained its
+normal identity-visible Reviewer experience.
+
+This migration and browser workflow used test data on a temporary verification branch and did
+create test records. It was not a production deployment. I am not claiming exhaustive API coverage,
+verification of every possible identity leak, or that the temporary branch remains available.

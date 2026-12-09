@@ -35,6 +35,10 @@ type MockRow = {
   payload: Prisma.JsonValue | null;
   createdAt: string;
   actorDisplayName: string;
+  actorEmail?: string | null;
+  organizationName?: string | null;
+  contactEmail?: string | null;
+  blindReviewEnabled?: boolean | null;
 };
 
 function eventId(value: number): string {
@@ -44,6 +48,7 @@ function eventId(value: number): string {
 function createMockClient(options: {
   ownsApplication?: boolean;
   reviewerHasAccess?: boolean;
+  blindReviewEnabled?: boolean;
   rows?: MockRow[][];
   createdAt?: Date;
 } = {}) {
@@ -71,7 +76,16 @@ function createMockClient(options: {
       async findFirst({ where }) {
         calls.ownerWhere = where;
         calls.operations.push("owner-lookup");
-        return options.ownsApplication === false ? null : { id: "application-1" };
+        return options.ownsApplication === false
+          ? null
+          : {
+              id: "application-1",
+              organizationName: "Evergreen Foundation",
+              contactEmail: "grants@example.test",
+              fundingRound: {
+                blindReviewEnabled: options.blindReviewEnabled ?? false,
+              },
+            };
       },
     },
     reviewerAssignmentEpisode: {
@@ -89,7 +103,10 @@ function createMockClient(options: {
         calls.operations.push("event-create");
         return {
           createdAt: options.createdAt ?? new Date("2026-12-08T16:19:03.123Z"),
-          actor: { displayName: "Database Display Name" },
+          actor: {
+            displayName: "Database Display Name",
+            email: "commenter@example.test",
+          },
         };
       },
     },
@@ -115,12 +132,14 @@ function createMockClient(options: {
 const owner: TimelinePrincipal = {
   id: "00000000-0000-4000-8000-000000000010",
   displayName: "Owner",
+  email: "owner@fundora.test",
   role: UserRole.PROGRAM_OFFICER,
 };
 
 const reviewer: TimelinePrincipal = {
   id: "00000000-0000-4000-8000-000000000020",
   displayName: "Reviewer",
+  email: "reviewer@fundora.test",
   role: UserRole.REVIEWER,
 };
 
@@ -289,6 +308,100 @@ test("projects only approved fields and does not expose ids, payloads, emails, o
   }
 });
 
+test("reviewer timelines redact applicant and commenter identities without exposing authorship", async () => {
+  const rows: MockRow[] = [
+    {
+      id: eventId(2),
+      eventType: TimelineEventType.COMMENT,
+      payload: {
+        comment:
+          "Evergreen Foundation, GRANTS@EXAMPLE.TEST, and Review Author (review-author@fundora.test, external@example.org).",
+      },
+      createdAt: "2026-12-08T16:19:04.123456Z",
+      actorDisplayName: "Review Author",
+      actorEmail: "review-author@fundora.test",
+      organizationName: "Evergreen Foundation",
+      contactEmail: "grants@example.test",
+      blindReviewEnabled: true,
+    },
+    {
+      id: eventId(1),
+      eventType: TimelineEventType.COMMENT,
+      payload: {
+        comment:
+          "Program Officer noted Evergreen Foundation; grants@example.test.",
+      },
+      createdAt: "2026-12-08T16:19:03.123456Z",
+      actorDisplayName: "Program Officer",
+      actorEmail: "officer@fundora.test",
+      organizationName: "Evergreen Foundation",
+      contactEmail: "grants@example.test",
+      blindReviewEnabled: true,
+    },
+  ];
+  const originalHistory = structuredClone(rows);
+  const { client } = createMockClient({
+    rows: [
+      rows.map((row) => ({ ...row, blindReviewEnabled: true })),
+    ],
+    blindReviewEnabled: true,
+  });
+  const repository = createApplicationTimelineRepository(client);
+
+  const page = await repository.listEvents(reviewer, "application-1", null);
+  const serialized = JSON.stringify(page);
+
+  assert.deepEqual(
+    page?.events.map((event) =>
+      event.type === TimelineEventType.COMMENT ? event.comment : "",
+    ),
+    [
+      "[redacted], [redacted], and [redacted] ([redacted], [redacted]).",
+      "[redacted] noted [redacted]; [redacted].",
+    ],
+  );
+  assert.doesNotMatch(
+    serialized,
+    /Evergreen Foundation|grants@example\.test|Review Author|review-author@fundora\.test|Program Officer|officer@fundora\.test|authorDisplayName|actorId|reviewerId/,
+  );
+  assert.deepEqual(rows, originalHistory);
+});
+
+test("non-blind reviewer timeline preserves applicant identity but masks commenter identity", async () => {
+  const rows: MockRow[] = [
+    {
+      id: eventId(1),
+      eventType: TimelineEventType.COMMENT,
+      payload: {
+        comment:
+          "Evergreen Foundation grants@example.test Reviewer Name reviewer@fundora.test external@example.org",
+      },
+      createdAt: "2026-12-08T16:19:03.123456Z",
+      actorDisplayName: "Reviewer Name",
+      actorEmail: "reviewer@fundora.test",
+      organizationName: "Evergreen Foundation",
+      contactEmail: "grants@example.test",
+      blindReviewEnabled: false,
+    },
+  ];
+  const { client } = createMockClient({
+    rows: [rows],
+    blindReviewEnabled: false,
+  });
+  const repository = createApplicationTimelineRepository(client);
+
+  const page = await repository.listEvents(reviewer, "application-1", null);
+
+  assert.deepEqual(page?.events, [
+    {
+      type: TimelineEventType.COMMENT,
+      createdAt: "2026-12-08T16:19:03.123456Z",
+      comment:
+        "Evergreen Foundation grants@example.test [redacted] [redacted] external@example.org",
+    },
+  ]);
+});
+
 test("fails explicitly when an approved event has a malformed payload", async () => {
   const { client } = createMockClient({
     rows: [
@@ -404,6 +517,30 @@ test("appends a comment using the authenticated actor and a safe event projectio
   });
   assert.equal("id" in (event ?? {}), false);
   assert.equal("payload" in (event ?? {}), false);
+});
+
+test("blind reviewer comment writes preserve stored text but return masked text without author metadata", async () => {
+  const { client, calls } = createMockClient({ blindReviewEnabled: true });
+  const repository = createApplicationTimelineRepository(client);
+  const storedComment =
+    "Evergreen Foundation, grants@example.test, Database Display Name, commenter@example.test.";
+
+  const event = await repository.appendComment(
+    reviewer,
+    "application-1",
+    storedComment,
+  );
+
+  assert.equal(
+    (calls.createData?.payload as { comment: string }).comment,
+    storedComment,
+  );
+  assert.deepEqual(event, {
+    type: TimelineEventType.COMMENT,
+    createdAt: "2026-12-08T16:19:03.123Z",
+    comment: "[redacted], [redacted], [redacted], [redacted].",
+  });
+  assert.doesNotMatch(JSON.stringify(event), /reviewerId|reviewer@fundora\.test|Database Display Name|commenter@example\.test/);
 });
 
 test("rechecks reviewer eligibility after application-then-reviewer locks before appending", async () => {

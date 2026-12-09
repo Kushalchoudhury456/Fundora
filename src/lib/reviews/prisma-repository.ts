@@ -16,6 +16,10 @@ import type {
   ReviewerAssignmentPage,
   TimelineEventInput,
 } from "./service";
+import {
+  toReviewerAssignment as projectReviewerAssignment,
+  toReviewerCompletedReview,
+} from "./service";
 import type { ReviewerAssignmentListQuery } from "./validation";
 import {
   buildReviewerAssignmentAccessWhere,
@@ -49,7 +53,7 @@ const applicationSelect = {
   archivedAt: true,
   ownerId: true,
   fundingRound: {
-    select: { id: true, name: true },
+    select: { id: true, name: true, blindReviewEnabled: true },
   },
 } satisfies Prisma.GrantApplicationSelect;
 
@@ -141,10 +145,10 @@ function toReviewerAssignment(
 ): ReviewerAssignment {
   const record = toAssignmentRecord(assignment);
   const reviewerReview = assignment.application.reviews[0];
-  return {
-    ...record,
-    review: reviewerReview ? toReviewRecord(reviewerReview) : null,
-  };
+  return projectReviewerAssignment(
+    record,
+    reviewerReview ? toReviewRecord(reviewerReview) : null,
+  );
 }
 
 function toNotification(
@@ -343,12 +347,13 @@ export function buildReviewerAssignmentListQueries(
   client: Prisma.TransactionClient,
   reviewerId: string,
   query: ReviewerAssignmentListQuery,
+  allowOrganizationSort = false,
 ) {
   const where = buildReviewerAssignmentWhere(reviewerId, query);
   return {
     page: client.reviewerAssignmentEpisode.findMany({
       where,
-      orderBy: buildReviewerAssignmentOrderBy(query),
+      orderBy: buildReviewerAssignmentOrderBy(query, allowOrganizationSort),
       skip: (query.page - 1) * query.pageSize,
       take: query.pageSize,
       select: withReviewerReview(reviewerId),
@@ -418,13 +423,45 @@ export async function isActiveProgramOfficerAccount(
 
 export const reviewRepository: ReviewRepository = {
   async listReviewerAssignments(reviewerId, query) {
-    const queries = buildReviewerAssignmentListQueries(prisma, reviewerId, query);
-    const [assignments, total, fundingRounds] = await prisma.$transaction([
-      queries.page,
-      queries.count,
-      queries.fundingRounds,
-    ]);
-    return toReviewerAssignmentPage(assignments, total, fundingRounds);
+    return prisma.$transaction(
+      async (transaction) => {
+        let allowOrganizationSort = false;
+        if (query.sort === "organizationName") {
+          const where = buildReviewerAssignmentWhere(reviewerId, query);
+          const applicationWhere =
+            where.application as Prisma.GrantApplicationWhereInput;
+          const blindAssignmentCount =
+            await transaction.reviewerAssignmentEpisode.count({
+              where: {
+                ...where,
+                application: {
+                  ...applicationWhere,
+                  fundingRound: { blindReviewEnabled: true },
+                },
+              },
+            });
+          allowOrganizationSort = blindAssignmentCount === 0;
+        }
+
+        const queries = buildReviewerAssignmentListQueries(
+          transaction,
+          reviewerId,
+          query,
+          allowOrganizationSort,
+        );
+        const [assignments, total, fundingRounds] = await Promise.all([
+          queries.page,
+          queries.count,
+          queries.fundingRounds,
+        ]);
+        return toReviewerAssignmentPage(assignments, total, fundingRounds);
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+        maxWait: 10_000,
+        timeout: 15_000,
+      },
+    );
   },
 
   async getReviewerAssignment(applicationId, reviewerId) {
@@ -453,19 +490,24 @@ export const reviewRepository: ReviewRepository = {
           select: {
             id: true,
             organizationName: true,
+            contactEmail: true,
             archivedAt: true,
-            fundingRound: { select: { id: true, name: true } },
+            fundingRound: {
+              select: { id: true, name: true, blindReviewEnabled: true },
+            },
           },
         },
       },
     });
-    return reviews.map((review) => ({
-      ...toReviewRecord(review),
-      application: {
-        ...review.application,
-        archivedAt: review.application.archivedAt?.toISOString() ?? null,
-      },
-    }));
+    return reviews.map((review) =>
+      toReviewerCompletedReview(
+        toReviewRecord(review),
+        {
+          ...review.application,
+          archivedAt: review.application.archivedAt?.toISOString() ?? null,
+        },
+      ),
+    );
   },
 
   async listOwnedApplicationCompletedReviews(applicationId, programOfficerId) {

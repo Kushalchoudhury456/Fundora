@@ -70,12 +70,15 @@ function parseTimelineEvent(value: unknown): TimelineEventView | null {
       return { type: TimelineEventType.REVIEWER_REMOVED, createdAt };
     case TimelineEventType.COMMENT:
       return typeof value.comment === "string" &&
-        typeof value.authorDisplayName === "string"
+        (value.authorDisplayName === undefined ||
+          typeof value.authorDisplayName === "string")
         ? {
             type: TimelineEventType.COMMENT,
             createdAt,
             comment: value.comment,
-            authorDisplayName: value.authorDisplayName,
+            ...(typeof value.authorDisplayName === "string"
+              ? { authorDisplayName: value.authorDisplayName }
+              : {}),
           }
         : null;
     default:
@@ -288,8 +291,16 @@ function TimelineEventDescription({
       return (
         <div className="space-y-2">
           <p>
-            <span className="font-semibold">{event.authorDisplayName}</span>{" "}
-            commented:
+            {event.authorDisplayName ? (
+              <>
+                <span className="font-semibold">
+                  {event.authorDisplayName}
+                </span>{" "}
+                commented:
+              </>
+            ) : (
+              "Comment:"
+            )}
           </p>
           <p className="break-words whitespace-pre-wrap">{event.comment}</p>
         </div>

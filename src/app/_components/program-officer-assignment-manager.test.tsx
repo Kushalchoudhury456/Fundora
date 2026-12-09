@@ -171,6 +171,23 @@ test("shows current capacity and disables reviewer options at the five-assignmen
   assert.match(markup, /COI and other eligibility checks remain server-enforced/);
 });
 
+test("keeps assignment controls in a desktop row and wraps them responsively", () => {
+  const markup = renderCreationForm();
+
+  assert.match(
+    markup,
+    /grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-\[minmax\(0,1fr\)_minmax\(12rem,0\.65fr\)_auto\] lg:items-end/,
+  );
+  assert.match(
+    markup,
+    /w-full px-4 sm:col-span-2 lg:col-span-1 lg:w-auto/,
+  );
+  assert.match(
+    markup,
+    /grid gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-\[minmax\(0,1fr\)_minmax\(12rem,0\.65fr\)_auto\]/,
+  );
+});
+
 test("blocks creation when every reviewer is at capacity and marks validation errors", () => {
   const markup = renderCreationForm({
     reviewers: [

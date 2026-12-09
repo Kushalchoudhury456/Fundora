@@ -19,8 +19,10 @@ import {
   ReviewExportTooLargeError,
   DuplicateConflictDeclarationError,
   type CompletedReviewExportRow,
+  type CompletedReviewForReviewer,
   type ProgramOfficerNotification,
   type ReviewRecord,
+  type ReviewerReview,
 } from "./service";
 import type {
   ReviewDraftInput,
@@ -54,6 +56,18 @@ const review: ReviewRecord = {
   createdAt: "2026-12-01T10:00:00.000Z",
   updatedAt: "2026-12-01T10:00:00.000Z",
   completedAt: null,
+};
+const reviewerReview: ReviewerReview = {
+  id: review.id,
+  applicationId: review.applicationId,
+  impactScore: review.impactScore,
+  feasibilityScore: review.feasibilityScore,
+  budgetJustificationScore: review.budgetJustificationScore,
+  comments: review.comments,
+  status: review.status,
+  createdAt: review.createdAt,
+  updatedAt: review.updatedAt,
+  completedAt: review.completedAt,
 };
 
 const notification: ProgramOfficerNotification = {
@@ -117,13 +131,12 @@ function makeHandlers(options: {
       calls.saveReviewerId = id;
       calls.saveApplicationId = idApplication;
       calls.saveInput = input;
-      return { ...review, reviewerId: id, applicationId: idApplication };
+      return { ...reviewerReview, applicationId: idApplication };
     },
     async completeReview(id, idApplication) {
       calls.completeReviewerId = id;
       return {
-        ...review,
-        reviewerId: id,
+        ...reviewerReview,
         applicationId: idApplication,
         status: ReviewStatus.COMPLETED,
         impactScore: 4,
@@ -200,7 +213,7 @@ test("assignment list uses the session reviewer, parsed query, and pagination bo
   const { handlers, calls } = makeHandlers();
   const response = await handlers.listAssignments(
     request(
-      "/api/reviewer/assignments?search=green&sort=organizationName&direction=desc&page=2&pageSize=10",
+      "/api/reviewer/assignments?search=APP-00000000-0000-4000-8000-000000000030&sort=applicationReference&direction=desc&page=2&pageSize=10",
       "GET",
     ),
   );
@@ -208,15 +221,28 @@ test("assignment list uses the session reviewer, parsed query, and pagination bo
 
   assert.equal(response.status, 200);
   assert.equal(calls.listReviewerId, reviewer.id);
-  assert.equal(calls.listQuery?.search, "green");
-  assert.equal(calls.listQuery?.sort, "organizationName");
+  assert.equal(calls.listQuery?.search, applicationId);
+  assert.equal(calls.listQuery?.sort, "applicationReference");
   assert.equal(calls.listQuery?.direction, "desc");
+  assert.doesNotMatch(JSON.stringify(body), /organizationName|contactEmail|ownerId|reviewerId/);
   assert.deepEqual(body.pagination, {
     page: 2,
     pageSize: 10,
     total: 0,
     totalPages: 1,
   });
+});
+
+test("reviewer search accepts identity terms for the server to scope by round mode", async () => {
+  const { handlers, calls } = makeHandlers();
+  const response = await handlers.listAssignments(
+    request("/api/reviewer/assignments?search=Evergreen+Foundation", "GET"),
+  );
+  const body = JSON.stringify(await response.json());
+
+  assert.equal(response.status, 200);
+  assert.equal(calls.listQuery?.search, "Evergreen Foundation");
+  assert.doesNotMatch(body, /Evergreen Foundation|grants@example\.test/);
 });
 
 test("assignment list accepts empty filter values submitted by the GET form", async () => {
@@ -246,6 +272,44 @@ test("assignment list rejects client reviewer ids, repeated and invalid paramete
     assert.equal(response.status, 400, query);
     assert.equal(calls.listReviewerId, undefined, query);
   }
+});
+
+test("completed-review API returns only the reviewer's identity-masked DTO", async () => {
+  const completedReview: CompletedReviewForReviewer = {
+    ...reviewerReview,
+    status: ReviewStatus.COMPLETED,
+    impactScore: 4,
+    feasibilityScore: 3,
+    budgetJustificationScore: 5,
+    comments: "[redacted] can be reached at [redacted].",
+    completedAt: "2026-12-07T10:00:00.000Z",
+    application: {
+      id: applicationId,
+      reference: `APP-${applicationId.toUpperCase()}`,
+      archivedAt: null,
+      fundingRound: {
+        id: "00000000-0000-4000-8000-000000000060",
+        name: "Spring Round",
+      },
+    },
+  };
+  const { handlers } = makeHandlers({
+    serviceOverrides: {
+      async listReviewerCompletedReviews() {
+        return [completedReview];
+      },
+    },
+  });
+
+  const response = await handlers.listCompletedReviews();
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(body, { reviews: [completedReview] });
+  assert.doesNotMatch(
+    JSON.stringify(body),
+    /Evergreen Foundation|grants@example\.test|reviewerId|reviewer@fundora\.test|ownerId|authorDisplayName/,
+  );
 });
 
 test("requires authentication and reviewer role on review endpoints", async () => {
@@ -317,6 +381,8 @@ test("saves a draft using the session reviewer and rejects client reviewer IDs",
   assert.equal(calls.saveReviewerId, reviewer.id);
   assert.equal(calls.saveApplicationId, applicationId);
   assert.equal(calls.saveInput?.impactScore, 4);
+  const body = JSON.stringify(await saved.json());
+  assert.doesNotMatch(body, /reviewerId|reviewer@fundora\.test|organizationName|contactEmail|ownerId/);
   assert.equal(invalid.status, 400);
 });
 

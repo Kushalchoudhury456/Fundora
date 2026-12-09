@@ -3,6 +3,7 @@ import { UserRole } from "@/generated/prisma/enums";
 export type DashboardNavigationKey =
   | "overview"
   | "applications"
+  | "funding-rounds"
   | "overdue-alerts"
   | "analytics"
   | "my-assignments"
@@ -11,6 +12,7 @@ export type DashboardNavigationKey =
 export type DashboardNavigationIcon =
   | "overview"
   | "applications"
+  | "rounds"
   | "assignments"
   | "analytics";
 
@@ -37,6 +39,12 @@ export const dashboardNavigationItems: Record<
       label: "Applications",
       icon: "applications",
       href: "/program-officer/applications",
+    },
+    {
+      key: "funding-rounds",
+      label: "Funding rounds",
+      icon: "rounds",
+      href: "/program-officer/funding-rounds",
     },
     {
       key: "overdue-alerts",

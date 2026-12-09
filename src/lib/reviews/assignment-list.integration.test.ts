@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { ApplicationStatus, UserRole } from "@/generated/prisma/enums";
+import type { Prisma } from "@/generated/prisma/client";
+import { buildReviewerAssignmentWhere } from "./assignment-list-query";
 import {
   ASSIGNMENT_SORT_DIRECTIONS,
   ASSIGNMENT_SORT_FIELDS,
@@ -23,6 +25,7 @@ class RollbackProbe extends Error {}
 
 type Fixture = {
   episodeId: string;
+  applicationId: string;
   organizationName: string;
   round: 1 | 2;
   status: ApplicationStatus;
@@ -59,14 +62,16 @@ function compare(
   const byId = order(left.episodeId, right.episodeId);
   const byAssigned = order(left.assignedAt, right.assignedAt);
   switch (sort) {
+    case "applicationReference":
+      return sign * order(left.applicationId, right.applicationId) || byId;
+    case "organizationName":
+      return sign * order(left.organizationName, right.organizationName) || byId;
     case "dueDate":
       return (
         sign * order(left.dueDate, right.dueDate) || -byAssigned || byId
       );
     case "assignedAt":
       return sign * byAssigned || byId;
-    case "organizationName":
-      return sign * order(left.organizationName, right.organizationName) || byId;
     case "status":
       return (
         sign *
@@ -89,29 +94,29 @@ test(
     const [officerId, reviewerA, reviewerB] = Array.from({ length: 3 }, () => randomUUID());
     const roundIds = [randomUUID(), randomUUID()];
     const ids = Array.from({ length: 6 }, () => randomUUID()).sort();
+    const applicationIds = Array.from({ length: 6 }, () => randomUUID()).sort();
     const T1 = "2026-06-01T10:00:00.000Z";
     const T2 = "2026-06-02T10:00:00.000Z";
     const T3 = "2026-06-03T10:00:00.000Z";
     const A = ApplicationStatus.ASSIGNED;
     const U = ApplicationStatus.UNDER_REVIEW;
     // Reviewer A's eligible assignments. Ties: a1/a2 share due date and assignedAt,
-    // a3/a4 share due date and assignedAt, a1/a4 share organization name.
+    // a3/a4 share due date and assignedAt.
     const fixtures: Fixture[] = [
-      { episodeId: ids[0], organizationName: `${token} Alpha`, round: 1, status: A, dueDate: "2026-06-10", assignedAt: T1 },
-      { episodeId: ids[1], organizationName: `${token} Bravo`, round: 1, status: U, dueDate: "2026-06-10", assignedAt: T1 },
-      { episodeId: ids[2], organizationName: `${token} Charlie`, round: 2, status: A, dueDate: "2026-06-20", assignedAt: T2 },
-      { episodeId: ids[3], organizationName: `${token} Alpha`, round: 2, status: U, dueDate: "2026-06-20", assignedAt: T2 },
-      { episodeId: ids[4], organizationName: `${token} Delta`, round: 1, status: A, dueDate: "2026-06-05", assignedAt: T3 },
-      { episodeId: ids[5], organizationName: `${token} Echo`, round: 2, status: A, dueDate: "2026-06-30", assignedAt: T1 },
+      { episodeId: ids[0], applicationId: applicationIds[0], organizationName: `${token} Alpha`, round: 1, status: A, dueDate: "2026-06-10", assignedAt: T1 },
+      { episodeId: ids[1], applicationId: applicationIds[1], organizationName: `${token} Bravo`, round: 1, status: U, dueDate: "2026-06-10", assignedAt: T1 },
+      { episodeId: ids[2], applicationId: applicationIds[2], organizationName: `${token} Charlie`, round: 2, status: A, dueDate: "2026-06-20", assignedAt: T2 },
+      { episodeId: ids[3], applicationId: applicationIds[3], organizationName: `${token} Alpha`, round: 2, status: U, dueDate: "2026-06-20", assignedAt: T2 },
+      { episodeId: ids[4], applicationId: applicationIds[4], organizationName: `${token} Delta`, round: 1, status: A, dueDate: "2026-06-05", assignedAt: T3 },
+      { episodeId: ids[5], applicationId: applicationIds[5], organizationName: `${token} Echo`, round: 2, status: A, dueDate: "2026-06-30", assignedAt: T1 },
     ];
-    // Ineligible rows whose names also match the "alpha" search.
+    // Ineligible rows verify active-assignment and reviewer isolation.
     const extras = {
       conflicted: { application: randomUUID(), episode: randomUUID() },
       removed: { application: randomUUID(), episode: randomUUID() },
       completed: { application: randomUUID(), episode: randomUUID() },
       other: { application: randomUUID(), episode: randomUUID() },
     };
-    const applicationIds = fixtures.map(() => randomUUID());
 
     await assert.rejects(
       prisma.$transaction(async (transaction) => {
@@ -130,7 +135,11 @@ test(
           ],
         });
         await transaction.fundingRound.createMany({
-          data: roundIds.map((id, index) => ({ id, name: `${token} Round ${index + 1}` })),
+          data: roundIds.map((id, index) => ({
+            id,
+            name: `${token} Round ${index + 1}`,
+            blindReviewEnabled: index === 1,
+          })),
         });
 
         const application = (
@@ -202,14 +211,40 @@ test(
 
         const list = async (reviewerId: string, params: Record<string, string> = {}) => {
           const query = parseReviewerAssignmentListQuery(new URLSearchParams(params));
-          const queries = buildReviewerAssignmentListQueries(transaction, reviewerId, query);
+          const where = buildReviewerAssignmentWhere(reviewerId, query);
+          const applicationWhere =
+            where.application as Prisma.GrantApplicationWhereInput;
+          const blindAssignmentCount =
+            query.sort === "organizationName"
+              ? await transaction.reviewerAssignmentEpisode.count({
+                  where: {
+                    ...where,
+                    application: {
+                      ...applicationWhere,
+                      fundingRound: { blindReviewEnabled: true },
+                    },
+                  },
+                })
+              : 0;
+          const queries = buildReviewerAssignmentListQueries(
+            transaction,
+            reviewerId,
+            query,
+            blindAssignmentCount === 0,
+          );
           const [rows, total, rounds] = await Promise.all([
             queries.page,
             queries.count,
             queries.fundingRounds,
           ]);
           const page = toReviewerAssignmentPage(rows, total, rounds);
-          return { ids: page.assignments.map((entry) => entry.id), total: page.total, rounds: page.fundingRounds, query };
+          return {
+            ids: page.assignments.map((entry) => entry.id),
+            total: page.total,
+            rounds: page.fundingRounds,
+            assignments: page.assignments,
+            query,
+          };
         };
         const expected = (
           sort: AssignmentSortField,
@@ -217,7 +252,17 @@ test(
           subset: Fixture[] = fixtures,
         ) =>
           [...subset]
-            .sort((a, b) => compare(sort, direction, a, b))
+            .sort((a, b) =>
+              compare(
+                sort === "organizationName" &&
+                  subset.some((fixture) => fixture.round === 2)
+                  ? "applicationReference"
+                  : sort,
+                direction,
+                a,
+                b,
+              ),
+            )
             .map((fixture) => fixture.episodeId);
 
         // All four sort fields, both directions, including id tie-breaking.
@@ -234,6 +279,21 @@ test(
         const defaults = await list(reviewerA);
         assert.deepEqual(defaults.ids, expected("dueDate", "asc"));
         assert.equal(defaults.query.sort, "dueDate");
+        assert.doesNotMatch(JSON.stringify(defaults.assignments), /ownerId|reviewerId/);
+        for (const assignment of defaults.assignments) {
+          if (assignment.application.fundingRound.id === roundIds[0]) {
+            assert.ok(assignment.application.organizationName?.startsWith(token));
+            assert.ok(assignment.application.contactEmail?.endsWith("@fundora.test"));
+          } else {
+            assert.equal(assignment.application.organizationName, undefined);
+            assert.equal(assignment.application.contactEmail, undefined);
+          }
+        }
+        assert.ok(
+          defaults.assignments.every((entry) =>
+            entry.application.reference.startsWith("APP-"),
+          ),
+        );
         for (const extra of Object.values(extras)) {
           assert.ok(!defaults.ids.includes(extra.episode));
         }
@@ -242,9 +302,20 @@ test(
         assert.deepEqual(forB.ids, [extras.other.episode]);
         assert.deepEqual(forB.rounds.map((round) => round.id), [roundIds[0]]);
 
-        // Search, case-insensitive, matches only A's eligible "Alpha" rows.
-        const alpha = fixtures.filter((fixture) => fixture.organizationName.endsWith("Alpha"));
-        assert.deepEqual((await list(reviewerA, { search: `${token} alpha` })).ids, expected("dueDate", "asc", alpha));
+        // Generic references work across modes; identity search is excluded for blind rounds.
+        const referenceFixture = fixtures[3]!;
+        assert.deepEqual(
+          (
+            await list(reviewerA, {
+              search: `APP-${referenceFixture.applicationId.toUpperCase()}`,
+            })
+          ).ids,
+          [referenceFixture.episodeId],
+        );
+        assert.deepEqual(
+          (await list(reviewerA, { search: `${token} Alpha` })).ids,
+          [fixtures[0]!.episodeId],
+        );
 
         // Funding-round and status filters, individually and together.
         const inRound2 = fixtures.filter((fixture) => fixture.round === 2);
@@ -255,12 +326,16 @@ test(
         assert.equal(roundResult.total, inRound2.length);
         assert.deepEqual((await list(reviewerA, { status: U })).ids, expected("dueDate", "asc", underReview));
         assert.deepEqual(
-          (await list(reviewerA, { fundingRoundId: roundIds[1], status: U, sort: "organizationName", direction: "desc" })).ids,
-          expected("organizationName", "desc", both),
+          (await list(reviewerA, { fundingRoundId: roundIds[1], status: U, sort: "applicationReference", direction: "desc" })).ids,
+          expected("applicationReference", "desc", both),
         );
         assert.deepEqual(
-          (await list(reviewerA, { search: `${token} ALPHA`, fundingRoundId: roundIds[1], status: U })).ids,
-          expected("dueDate", "asc", alpha.filter((fixture) => fixture.round === 2 && fixture.status === U)),
+          (await list(reviewerA, { fundingRoundId: roundIds[0], sort: "organizationName" })).ids,
+          expected("organizationName", "asc", fixtures.filter((fixture) => fixture.round === 1)),
+        );
+        assert.deepEqual(
+          (await list(reviewerA, { search: `APP-${referenceFixture.applicationId.toUpperCase()}`, fundingRoundId: roundIds[1], status: U })).ids,
+          expected("dueDate", "asc", fixtures.filter((fixture) => fixture.applicationId === referenceFixture.applicationId && fixture.round === 2 && fixture.status === U)),
         );
 
         // Empty filters from the GET form behave as omitted filters.

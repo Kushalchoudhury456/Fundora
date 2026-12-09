@@ -2,13 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import type { ReviewRecord } from "@/lib/reviews/service";
+import type { ReviewerReview } from "@/lib/reviews/service";
 import { ConflictDeclarationForm } from "./conflict-declaration-form";
 
 type ReviewWorkspaceFormProps = {
   applicationId: string;
-  organizationName: string;
-  initialReview: ReviewRecord | null;
+  initialReview: ReviewerReview | null;
 };
 
 type ReviewFormState = {
@@ -23,7 +22,7 @@ type ErrorPayload = {
   fields?: Record<string, string>;
 };
 
-function toFormState(review: ReviewRecord | null): ReviewFormState {
+function toFormState(review: ReviewerReview | null): ReviewFormState {
   return {
     impactScore: review?.impactScore ?? null,
     feasibilityScore: review?.feasibilityScore ?? null,
@@ -53,7 +52,6 @@ function readErrorPayload(value: unknown): ErrorPayload {
 
 export function ReviewWorkspaceForm({
   applicationId,
-  organizationName,
   initialReview,
 }: ReviewWorkspaceFormProps) {
   const router = useRouter();
@@ -188,6 +186,9 @@ export function ReviewWorkspaceForm({
           }}
           value={form.comments}
         />
+        <p className="mt-2 text-sm leading-6 text-muted">
+          Do not include applicant names, organization names, contact details, or other identifying information in comments.
+        </p>
         {fieldErrors.comments ? (
           <p className="mt-1 text-sm text-rose-700" id="comments-error">
             {fieldErrors.comments}
@@ -226,10 +227,7 @@ export function ReviewWorkspaceForm({
         ) : null}
       </section>
 
-      <ConflictDeclarationForm
-        applicationId={applicationId}
-        organizationName={organizationName}
-      />
+      <ConflictDeclarationForm applicationId={applicationId} />
     </div>
   );
 }

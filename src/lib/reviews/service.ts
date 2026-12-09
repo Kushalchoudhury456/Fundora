@@ -16,6 +16,10 @@ import {
   type ReviewDraftInput,
   type ReviewerAssignmentListQuery,
 } from "./validation";
+import {
+  formatApplicationReference,
+  redactReviewerVisibleText,
+} from "./identity-masking";
 
 export type ReviewRecord = {
   id: string;
@@ -40,7 +44,11 @@ export type ReviewApplication = {
   status: ApplicationStatus;
   archivedAt: string | null;
   ownerId: string;
-  fundingRound: { id: string; name: string };
+  fundingRound: {
+    id: string;
+    name: string;
+    blindReviewEnabled: boolean;
+  };
 };
 
 export type AssignmentRecord = {
@@ -54,8 +62,24 @@ export type AssignmentRecord = {
   application: ReviewApplication;
 };
 
-export type ReviewerAssignment = AssignmentRecord & {
-  review: ReviewRecord | null;
+export type ReviewerReview = Omit<ReviewRecord, "reviewerId">;
+
+export type ReviewerApplicationView = Omit<
+  ReviewApplication,
+  "ownerId" | "organizationName" | "contactEmail" | "fundingRound"
+> & {
+  reference: string;
+  fundingRound: { id: string; name: string };
+  organizationName?: string;
+  contactEmail?: string;
+};
+
+export type ReviewerAssignment = Omit<
+  AssignmentRecord,
+  "reviewerId" | "application"
+> & {
+  application: ReviewerApplicationView;
+  review: ReviewerReview | null;
 };
 
 export type ReviewerAssignmentPage = {
@@ -64,12 +88,117 @@ export type ReviewerAssignmentPage = {
   fundingRounds: Array<{ id: string; name: string }>;
 };
 
-export type CompletedReviewForReviewer = ReviewRecord & {
+export type CompletedReviewForReviewer = ReviewerReview & {
   application: Pick<
-    ReviewApplication,
-    "id" | "organizationName" | "archivedAt" | "fundingRound"
+    ReviewerApplicationView,
+    | "id"
+    | "reference"
+    | "archivedAt"
+    | "fundingRound"
+    | "organizationName"
+    | "contactEmail"
   >;
 };
+
+type ReviewApplicantIdentity = Pick<
+  ReviewApplication,
+  "organizationName" | "contactEmail"
+> &
+  Pick<ReviewApplication, "fundingRound">;
+
+export function toReviewerApplicationView(
+  application: ReviewApplication,
+): ReviewerApplicationView {
+  return {
+    id: application.id,
+    amountRequested: application.amountRequested,
+    submissionDate: application.submissionDate,
+    status: application.status,
+    archivedAt: application.archivedAt,
+    fundingRound: {
+      id: application.fundingRound.id,
+      name: application.fundingRound.name,
+    },
+    reference: formatApplicationReference(application.id),
+    ...(!application.fundingRound.blindReviewEnabled
+      ? {
+          organizationName: application.organizationName,
+          contactEmail: application.contactEmail,
+        }
+      : {}),
+  };
+}
+
+export function toReviewerReview(
+  review: ReviewRecord,
+  application: ReviewApplicantIdentity,
+  author?: { displayName?: string | null; email?: string | null },
+): ReviewerReview {
+  return {
+    id: review.id,
+    applicationId: review.applicationId,
+    impactScore: review.impactScore,
+    feasibilityScore: review.feasibilityScore,
+    budgetJustificationScore: review.budgetJustificationScore,
+    status: review.status,
+    createdAt: review.createdAt,
+    updatedAt: review.updatedAt,
+    completedAt: review.completedAt,
+    comments:
+      review.comments === null
+        ? null
+        : redactReviewerVisibleText(
+            review.comments,
+            {
+              organizationName: application.organizationName,
+              contactEmail: application.contactEmail,
+            },
+            author ?? {},
+            application.fundingRound.blindReviewEnabled,
+          ),
+  };
+}
+
+export function toReviewerAssignment(
+  assignment: AssignmentRecord,
+  review: ReviewRecord | null,
+): ReviewerAssignment {
+  return {
+    id: assignment.id,
+    applicationId: assignment.applicationId,
+    dueDate: assignment.dueDate,
+    assignedAt: assignment.assignedAt,
+    removedAt: assignment.removedAt,
+    completedAt: assignment.completedAt,
+    application: toReviewerApplicationView(assignment.application),
+    review: review ? toReviewerReview(review, assignment.application) : null,
+  };
+}
+
+export function toReviewerCompletedReview(
+  review: ReviewRecord,
+  application: ReviewApplicantIdentity &
+    Pick<ReviewApplication, "id" | "archivedAt">,
+): CompletedReviewForReviewer {
+  return {
+    ...toReviewerReview(review, application),
+    application: {
+      id: application.id,
+      reference: formatApplicationReference(application.id),
+      archivedAt: application.archivedAt,
+      fundingRound: {
+        id: application.fundingRound.id,
+        name: application.fundingRound.name,
+      },
+      ...(!application.fundingRound.blindReviewEnabled
+        ? {
+            organizationName: application.organizationName,
+            contactEmail: application.contactEmail,
+          }
+        : {}),
+    },
+  };
+}
 
 export type CompletedReviewForOwner = Omit<
   ReviewRecord,
@@ -348,7 +477,7 @@ export function createReviewService(repository: ReviewRepository) {
       reviewerId: string,
       applicationId: string,
       input: ReviewDraftInput,
-    ) {
+    ): Promise<ReviewerReview> {
       return repository.transaction(async (transaction) => {
         await lockApplicationAndReviewer(
           transaction,
@@ -368,14 +497,15 @@ export function createReviewService(repository: ReviewRepository) {
         if (current?.status === ReviewStatus.COMPLETED) {
           throw new ReviewAlreadyCompletedError();
         }
-        return current
+        const savedReview = await (current
           ? transaction.updateDraftReview(current.id, input)
           : transaction.createReview(
               applicationId,
               reviewerId,
               input,
               ReviewStatus.DRAFT,
-            );
+            ));
+        return toReviewerReview(savedReview, assignment.application);
       });
     },
 
@@ -383,7 +513,7 @@ export function createReviewService(repository: ReviewRepository) {
       reviewerId: string,
       applicationId: string,
       input: ReviewCompletionInput,
-    ) {
+    ): Promise<ReviewerReview> {
       assertCompletionInput(input);
       return repository.transaction(async (transaction) => {
         await lockApplicationAndReviewer(
@@ -426,7 +556,7 @@ export function createReviewService(repository: ReviewRepository) {
         if (!assignmentCompleted) {
           throw new ReviewAssignmentNotFoundError();
         }
-        return review;
+        return toReviewerReview(review, assignment.application);
       });
     },
 

@@ -409,115 +409,124 @@ export function AssignmentCreationForm({
 
   return (
     <form
-      className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(12rem,0.65fr)_auto] md:items-end"
+      className="space-y-3"
       onSubmit={onSubmit}
     >
-      <div>
-        <label
-          className="mb-1.5 block text-sm font-semibold"
-          htmlFor="assignment-reviewer"
-        >
-          Reviewer
-        </label>
-        <select
-          aria-describedby={
-            fieldErrors.reviewerId
-              ? "assignment-reviewer-error"
-              : "assignment-reviewer-help"
-          }
-          aria-invalid={Boolean(fieldErrors.reviewerId)}
-          className="w-full rounded-xl border border-border bg-white px-3 py-2.5 text-sm"
-          disabled={!reviewerCapacityAvailable || mutationKey !== null}
-          id="assignment-reviewer"
-          name="reviewerId"
-          required
-        >
-          <option value="">Select a reviewer</option>
-          {reviewers.map((reviewer) => {
-            const atCapacity =
-              reviewer.activeAssignmentCount >= maxActiveAssignments;
-            return (
-              <option
-                disabled={atCapacity}
-                key={reviewer.id}
-                value={reviewer.id}
-              >
-                {reviewer.displayName} — {reviewer.activeAssignmentCount}/
-                {maxActiveAssignments} active
-                {atCapacity ? " (at capacity)" : ""}
-              </option>
-            );
-          })}
-        </select>
-        {fieldErrors.reviewerId ? (
-          <p
-            className="mt-1.5 text-sm text-rose-700"
-            id="assignment-reviewer-error"
+      <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(12rem,0.65fr)_auto] lg:items-end">
+        <div className="min-w-0">
+          <label
+            className="mb-1.5 block text-sm font-semibold"
+            htmlFor="assignment-reviewer"
           >
-            {fieldErrors.reviewerId}
-          </p>
-        ) : null}
-        {reviewers.length === 0 ? (
-          <p className="mt-1.5 text-sm text-amber-800" role="status">
-            No active reviewer accounts are available.
-          </p>
-        ) : null}
-        {reviewers.length > 0 && !reviewerCapacityAvailable ? (
-          <p className="mt-1.5 text-sm text-amber-800" role="status">
-            All listed reviewers are currently at the active-assignment limit.
-            Refresh the page if capacity has changed.
-          </p>
-        ) : null}
-        <p
-          className="mt-1.5 text-xs text-muted"
-          id="assignment-reviewer-help"
+            Reviewer
+          </label>
+          <select
+            aria-describedby={
+              fieldErrors.reviewerId
+                ? "assignment-reviewer-error"
+                : "assignment-reviewer-help"
+            }
+            aria-invalid={Boolean(fieldErrors.reviewerId)}
+            className="w-full rounded-xl border border-border bg-white px-3 py-2.5 text-sm"
+            disabled={!reviewerCapacityAvailable || mutationKey !== null}
+            id="assignment-reviewer"
+            name="reviewerId"
+            required
+          >
+            <option value="">Select a reviewer</option>
+            {reviewers.map((reviewer) => {
+              const atCapacity =
+                reviewer.activeAssignmentCount >= maxActiveAssignments;
+              return (
+                <option
+                  disabled={atCapacity}
+                  key={reviewer.id}
+                  value={reviewer.id}
+                >
+                  {reviewer.displayName} — {reviewer.activeAssignmentCount}/
+                  {maxActiveAssignments} active
+                  {atCapacity ? " (at capacity)" : ""}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+
+        <div className="min-w-0">
+          <label
+            className="mb-1.5 block text-sm font-semibold"
+            htmlFor="assignment-due-date"
+          >
+            Due date
+          </label>
+          <input
+            aria-describedby={
+              fieldErrors.dueDate ? "assignment-due-date-error" : undefined
+            }
+            aria-invalid={Boolean(fieldErrors.dueDate)}
+            className="w-full rounded-xl border border-border bg-white px-3 py-2.5 text-sm"
+            id="assignment-due-date"
+            min={minimumDueDate}
+            name="dueDate"
+            required
+            type="date"
+          />
+        </div>
+
+        <button
+          aria-busy={mutationKey === "create"}
+          className="button-primary min-h-11 w-full px-4 sm:col-span-2 lg:col-span-1 lg:w-auto"
+          disabled={
+            !reviewerCapacityAvailable ||
+            mutationKey !== null ||
+            reviewers.length === 0
+          }
+          type="submit"
         >
-          Only active reviewer accounts are listed. COI and other eligibility
-          checks remain server-enforced.
-        </p>
+          {mutationKey === "create" ? "Assigning…" : "Create assignment"}
+        </button>
       </div>
 
-      <div>
-        <label
-          className="mb-1.5 block text-sm font-semibold"
-          htmlFor="assignment-due-date"
-        >
-          Due date
-        </label>
-        <input
-          aria-describedby={
-            fieldErrors.dueDate ? "assignment-due-date-error" : undefined
-          }
-          aria-invalid={Boolean(fieldErrors.dueDate)}
-          className="w-full rounded-xl border border-border bg-white px-3 py-2.5 text-sm"
-          id="assignment-due-date"
-          min={minimumDueDate}
-          name="dueDate"
-          required
-          type="date"
-        />
-        {fieldErrors.dueDate ? (
+      <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(12rem,0.65fr)_auto]">
+        <div className="min-w-0">
+          {fieldErrors.reviewerId ? (
+            <p
+              className="text-sm text-rose-700"
+              id="assignment-reviewer-error"
+            >
+              {fieldErrors.reviewerId}
+            </p>
+          ) : null}
+          {reviewers.length === 0 ? (
+            <p className="text-sm text-amber-800" role="status">
+              No active reviewer accounts are available.
+            </p>
+          ) : null}
+          {reviewers.length > 0 && !reviewerCapacityAvailable ? (
+            <p className="text-sm text-amber-800" role="status">
+              All listed reviewers are currently at the active-assignment limit.
+              Refresh the page if capacity has changed.
+            </p>
+          ) : null}
           <p
-            className="mt-1.5 text-sm text-rose-700"
-            id="assignment-due-date-error"
+            className="mt-1.5 text-xs text-muted"
+            id="assignment-reviewer-help"
           >
-            {fieldErrors.dueDate}
+            Only active reviewer accounts are listed. COI and other eligibility
+            checks remain server-enforced.
           </p>
-        ) : null}
+        </div>
+        <div className="min-w-0">
+          {fieldErrors.dueDate ? (
+            <p
+              className="text-sm text-rose-700"
+              id="assignment-due-date-error"
+            >
+              {fieldErrors.dueDate}
+            </p>
+          ) : null}
+        </div>
       </div>
-
-      <button
-        aria-busy={mutationKey === "create"}
-        className="button-primary min-h-11 px-4"
-        disabled={
-          !reviewerCapacityAvailable ||
-          mutationKey !== null ||
-          reviewers.length === 0
-        }
-        type="submit"
-      >
-        {mutationKey === "create" ? "Assigning…" : "Create assignment"}
-      </button>
     </form>
   );
 }

@@ -182,9 +182,10 @@ const ASSIGNMENT_LIST_QUERY_FIELDS = new Set([
   "direction",
 ]);
 export const ASSIGNMENT_SORT_FIELDS = [
+  "applicationReference",
+  "organizationName",
   "dueDate",
   "assignedAt",
-  "organizationName",
   "status",
 ] as const;
 export const ASSIGNMENT_SORT_DIRECTIONS = ["asc", "desc"] as const;
@@ -203,6 +204,7 @@ export const DEFAULT_ASSIGNMENT_SORT_DIRECTIONS: Record<
 > = {
   dueDate: "asc",
   assignedAt: "desc",
+  applicationReference: "asc",
   organizationName: "asc",
   status: "asc",
 };
@@ -233,9 +235,15 @@ export function parseReviewerAssignmentListQuery(
 
   const page = parseInteger(searchParams.get("page"), 1, "page", 1, 1_000_000, errors);
   const pageSize = parseInteger(searchParams.get("pageSize"), 25, "pageSize", 1, 100, errors);
-  const search = (searchParams.get("search") ?? "").trim();
-  if (search.length > 100) {
+  const rawSearch = (searchParams.get("search") ?? "").trim();
+  let search = rawSearch;
+  if (rawSearch.length > 100) {
     errors.search = "Search must be 100 characters or fewer.";
+  } else if (rawSearch) {
+    const applicationId = rawSearch.replace(/^APP-/i, "");
+    if (isReviewApplicationId(applicationId)) {
+      search = applicationId.toLowerCase();
+    }
   }
 
   // The GET form submits an empty value for "All"; that means no filter.

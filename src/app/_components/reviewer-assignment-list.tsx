@@ -26,10 +26,13 @@ export function ReviewerAssignmentList({
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="break-words font-semibold">
-                  {assignment.application.organizationName}
+                  {assignment.application.organizationName ??
+                    assignment.application.reference}
                 </h2>
                 <p className="mt-1 text-sm text-muted">
-                  {assignment.application.fundingRound.name}
+                  {assignment.application.organizationName
+                    ? assignment.application.reference
+                    : assignment.application.fundingRound.name}
                 </p>
               </div>
               {assignment.application.archivedAt ? (
@@ -79,7 +82,15 @@ export function ReviewerAssignmentList({
               {assignments.map((assignment) => (
                 <tr key={assignment.id}>
                   <th className="px-5 py-4 font-semibold" scope="row">
-                    <span className="block">{assignment.application.organizationName}</span>
+                    <span className="block">
+                      {assignment.application.organizationName ??
+                        assignment.application.reference}
+                    </span>
+                    {assignment.application.organizationName ? (
+                      <span className="mt-1 block text-xs font-normal text-muted">
+                        {assignment.application.reference}
+                      </span>
+                    ) : null}
                     {assignment.application.archivedAt ? (
                       <span className="mt-1 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-900">
                         Archived

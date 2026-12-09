@@ -50,9 +50,13 @@ async function CompletedReviewsContent() {
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
                   <div>
                     <h3 className="text-lg font-semibold">
-                      {review.application.organizationName}
+                      {review.application.organizationName ??
+                        review.application.reference}
                     </h3>
                     <p className="mt-1 text-sm text-muted">
+                      {review.application.organizationName
+                        ? `${review.application.reference} · `
+                        : ""}
                       {review.application.fundingRound.name}
                       {review.application.archivedAt ? " · Archived" : ""}
                     </p>
@@ -101,7 +105,6 @@ async function CompletedReviewsContent() {
                 <div className="mt-5">
                   <ConflictDeclarationForm
                     applicationId={review.applicationId}
-                    organizationName={review.application.organizationName}
                   />
                 </div>
               </article>

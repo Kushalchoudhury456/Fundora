@@ -18,6 +18,8 @@ import {
   ReviewConflictAccessError,
   ReviewExportProgramOfficerRequiredError,
   ReviewExportTooLargeError,
+  toReviewerAssignment,
+  toReviewerCompletedReview,
   MAX_EXPORT_ROWS,
   type AssignmentRecord,
   type CompletedReviewExportRow,
@@ -29,6 +31,7 @@ import {
   type ReviewTransaction,
   type TimelineEventInput,
 } from "./service";
+import { redactApplicantIdentity } from "./identity-masking";
 import type {
   ReviewCompletionInput,
   ReviewDraftInput,
@@ -63,6 +66,7 @@ function createApplication(
     ownerId?: string;
     status?: ApplicationStatus;
     archived?: boolean;
+    blindReviewEnabled?: boolean;
   } = {},
 ): ReviewApplication {
   return {
@@ -77,6 +81,7 @@ function createApplication(
     fundingRound: {
       id: "00000000-0000-4000-8000-000000000040",
       name: "2026 Community Grants",
+      blindReviewEnabled: options.blindReviewEnabled ?? false,
     },
   };
 }
@@ -204,22 +209,42 @@ function createMemoryRepository(options: {
       );
       // In-memory simulation of the database filter, order and paging.
       const matching = eligible.filter(
-        (assignment) =>
-          (!query.status || assignment.application.status === query.status) &&
-          (!query.fundingRoundId ||
-            assignment.application.fundingRound.id === query.fundingRoundId) &&
-          (!query.search ||
-            assignment.application.organizationName
-              .toLowerCase()
-              .includes(query.search.toLowerCase())),
+        (assignment) => {
+          const search = query.search.trim();
+          const referenceSearch = search.replace(/^APP-/i, "").toLowerCase();
+          const matchesSearch =
+            !search ||
+            assignment.application.id.toLowerCase() === referenceSearch ||
+            (!assignment.application.fundingRound.blindReviewEnabled &&
+              [
+                assignment.application.organizationName,
+                assignment.application.contactEmail,
+              ].some((value) => value.toLowerCase().includes(search.toLowerCase())));
+          return (
+            (!query.status || assignment.application.status === query.status) &&
+            (!query.fundingRoundId ||
+              assignment.application.fundingRound.id === query.fundingRoundId) &&
+            matchesSearch
+          );
+        },
       );
+      const allowOrganizationSort =
+        query.sort === "organizationName" &&
+        matching.every(
+          (assignment) =>
+            !assignment.application.fundingRound.blindReviewEnabled,
+        );
       const key = (assignment: AssignmentRecord) =>
-        query.sort === "dueDate"
-          ? assignment.dueDate
-          : query.sort === "assignedAt"
-            ? assignment.assignedAt
-            : query.sort === "organizationName"
-              ? assignment.application.organizationName
+        query.sort === "applicationReference"
+          ? assignment.application.id
+          : query.sort === "organizationName"
+            ? allowOrganizationSort
+              ? assignment.application.organizationName.toLowerCase()
+              : assignment.application.id
+          : query.sort === "dueDate"
+            ? assignment.dueDate
+            : query.sort === "assignedAt"
+              ? assignment.assignedAt
               : ["ASSIGNED", "UNDER_REVIEW"].indexOf(assignment.application.status);
       const ordered = [...matching].sort((left, right) => {
         const a = key(left);
@@ -232,17 +257,20 @@ function createMemoryRepository(options: {
       return {
         total: ordered.length,
         fundingRounds: [],
-        assignments: ordered.slice(start, start + query.pageSize).map((assignment) => ({
-          ...clone(assignment),
-          review:
-            clone(
-              state.reviews.find(
-                (review) =>
-                  review.applicationId === assignment.applicationId &&
-                  review.reviewerId === id,
-              ) ?? null,
+        assignments: ordered
+          .slice(start, start + query.pageSize)
+          .map((assignment) =>
+            toReviewerAssignment(
+              clone(assignment),
+              clone(
+                state.reviews.find(
+                  (review) =>
+                    review.applicationId === assignment.applicationId &&
+                    review.reviewerId === id,
+                ) ?? null,
+              ),
             ),
-        })),
+          ),
       };
     },
     async getReviewerAssignment(appId, id) {
@@ -259,16 +287,15 @@ function createMemoryRepository(options: {
       if (!assignment) {
         return null;
       }
-      return {
-        ...clone(assignment),
-        review:
-          clone(
-            state.reviews.find(
-              (review) =>
-                review.applicationId === appId && review.reviewerId === id,
-            ) ?? null,
-          ),
-      };
+      return toReviewerAssignment(
+        clone(assignment),
+        clone(
+          state.reviews.find(
+            (review) =>
+              review.applicationId === appId && review.reviewerId === id,
+          ) ?? null,
+        ),
+      );
     },
     async listReviewerCompletedReviews(id) {
       return state.reviews
@@ -278,15 +305,13 @@ function createMemoryRepository(options: {
             review.status === ReviewStatus.COMPLETED &&
             !state.conflicts.includes(`${review.applicationId}:${id}`),
         )
-        .map((review) => ({
-          ...clone(review),
-          application: {
-            id: applicationId,
-            organizationName: "Evergreen Foundation",
-            archivedAt: null,
-            fundingRound: createApplication().fundingRound,
-          },
-        }));
+        .map((review) => {
+          const application =
+            state.assignments.find(
+              (assignment) => assignment.applicationId === review.applicationId,
+            )?.application ?? createApplication();
+          return toReviewerCompletedReview(clone(review), application);
+        });
     },
     async listOwnedApplicationCompletedReviews(appId, programOfficerId) {
       const assignment = state.assignments.find(
@@ -584,7 +609,7 @@ test("completion updates the review and assignment atomically and prevents edits
     ApplicationStatus.ASSIGNED,
   );
   const activeMemory = createMemoryRepository({
-    reviews: [review],
+    reviews: memory.state.reviews,
   });
   const activeService = createReviewService(activeMemory.repository);
   await assert.rejects(
@@ -678,6 +703,133 @@ test("restricts application access to eligible active assignments", async () => 
   assert.equal(
     await service.getReviewerAssignment("unknown-application", reviewerId),
     null,
+  );
+});
+
+test("blind-review projections mask identifiers and isolate each reviewer's work", async () => {
+  const otherReviewerId = "00000000-0000-4000-8000-000000000011";
+  const ownDraft = createReview({
+    comments: "Evergreen Foundation can be reached at grants@example.test.",
+  });
+  const otherDraft = createReview({
+    id: "00000000-0000-4000-8000-000000000062",
+    reviewerId: otherReviewerId,
+    comments: "Peer draft.",
+  });
+  const ownCompleted = createReview({
+    status: ReviewStatus.COMPLETED,
+    impactScore: 4,
+    feasibilityScore: 3,
+    budgetJustificationScore: 5,
+    comments: "Evergreen Foundation can be reached at grants@example.test.",
+    completedAt: "2026-12-07T11:30:00.000Z",
+  });
+  const otherCompleted = createReview({
+    id: "00000000-0000-4000-8000-000000000061",
+    reviewerId: otherReviewerId,
+    status: ReviewStatus.COMPLETED,
+    impactScore: 1,
+    feasibilityScore: 2,
+    budgetJustificationScore: 3,
+    comments: "Private peer review.",
+    completedAt: "2026-12-07T11:31:00.000Z",
+  });
+  const activeMemory = createMemoryRepository({
+    assignments: [
+      createAssignment({
+        application: createApplication({ blindReviewEnabled: true }),
+      }),
+      createAssignment({
+        id: "other-reviewer-assignment",
+        reviewerId: otherReviewerId,
+        application: createApplication({ blindReviewEnabled: true }),
+      }),
+    ],
+    reviews: [ownDraft, otherDraft],
+  });
+  const service = createReviewService(activeMemory.repository);
+
+  const active = await activeList(service, reviewerId);
+  assert.equal(active.assignments.length, 1);
+  const assignment = active.assignments[0];
+  assert.equal(
+    assignment.application.reference,
+    `APP-${applicationId.toUpperCase()}`,
+  );
+  assert.equal(assignment.review?.comments, "[redacted] can be reached at [redacted].");
+  assert.doesNotMatch(JSON.stringify(assignment), /Evergreen Foundation|grants@example\.test|ownerId|reviewerId|contactEmail/);
+
+  const completedMemory = createMemoryRepository({
+    assignments: [
+      createAssignment({
+        completedAt: ownCompleted.completedAt,
+        application: createApplication({ blindReviewEnabled: true }),
+      }),
+      createAssignment({
+        id: "other-reviewer-completed-assignment",
+        reviewerId: otherReviewerId,
+        completedAt: otherCompleted.completedAt,
+        application: createApplication({ blindReviewEnabled: true }),
+      }),
+    ],
+    reviews: [ownCompleted, otherCompleted],
+  });
+  const completed = await createReviewService(completedMemory.repository)
+    .listReviewerCompletedReviews(reviewerId);
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].comments, "[redacted] can be reached at [redacted].");
+  assert.equal(completed[0].application.reference, `APP-${applicationId.toUpperCase()}`);
+  assert.doesNotMatch(JSON.stringify(completed), /Evergreen Foundation|grants@example\.test|reviewerId|contactEmail|ownerId/);
+  assert.equal(completedMemory.state.reviews[0].comments, ownCompleted.comments);
+  assert.equal(completedMemory.state.reviews[1].comments, otherCompleted.comments);
+
+  assert.equal(
+    redactApplicantIdentity("Contact Alice Applicant at grants@example.test.", {
+      contactName: "Alice Applicant",
+      contactEmail: "grants@example.test",
+    }),
+    "Contact [redacted] at [redacted].",
+  );
+});
+
+test("non-blind rounds preserve applicant identity and allow identity search and sorting", async () => {
+  const memory = createMemoryRepository({
+    assignments: [
+      createAssignment({
+        application: createApplication({ blindReviewEnabled: false }),
+      }),
+      createAssignment({
+        id: "second-assignment",
+        application: {
+          ...createApplication({ blindReviewEnabled: false }),
+          id: "00000000-0000-4000-8000-000000000031",
+          organizationName: "Alder Community Fund",
+          contactEmail: "contact@alder.example",
+        },
+      }),
+    ],
+  });
+  const service = createReviewService(memory.repository);
+
+  const listed = await activeList(service, reviewerId, { pageSize: 10 });
+  assert.equal(
+    listed.assignments[0].application.organizationName,
+    "Evergreen Foundation",
+  );
+  assert.equal(
+    listed.assignments[0].application.contactEmail,
+    "grants@example.test",
+  );
+  assert.equal("ownerId" in listed.assignments[0].application, false);
+  assert.deepEqual(
+    (await activeList(service, reviewerId, { search: "ALDER Community" }))
+      .assignments.map((entry) => entry.application.organizationName),
+    ["Alder Community Fund"],
+  );
+  assert.deepEqual(
+    (await activeList(service, reviewerId, { sort: "organizationName" }))
+      .assignments.map((entry) => entry.application.organizationName),
+    ["Alder Community Fund", "Evergreen Foundation"],
   );
 });
 
@@ -997,6 +1149,7 @@ function listedAssignment(
       fundingRound: {
         id: options.roundId ?? "00000000-0000-4000-8000-000000000040",
         name: "Round",
+        blindReviewEnabled: false,
       },
     },
   });
@@ -1040,9 +1193,9 @@ test("reviewer assignment list filters, sorts, ties and paginates for the sessio
   );
 
   const cases: Array<[ReviewerAssignmentListQuery["sort"], string[]]> = [
+    ["applicationReference", [id(1), id(2), id(3), id(4)]],
     ["dueDate", [id(2), id(3), id(1), id(4)]],
     ["assignedAt", [id(2), id(3), id(4), id(1)]],
-    ["organizationName", [id(4), id(2), id(1), id(3)]],
     ["status", [id(1), id(3), id(2), id(4)]],
   ];
   for (const [sort, ascending] of cases) {
@@ -1051,14 +1204,14 @@ test("reviewer assignment list filters, sorts, ties and paginates for the sessio
   // Descending reverses the primary key only; tied rows keep id ascending.
   assert.deepEqual(await ids({ sort: "dueDate", direction: "desc" }), [id(4), id(1), id(2), id(3)]);
   assert.deepEqual(await ids({ sort: "assignedAt", direction: "desc" }), [id(1), id(3), id(4), id(2)]);
-  assert.deepEqual(await ids({ sort: "organizationName", direction: "desc" }), [id(3), id(1), id(2), id(4)]);
+  assert.deepEqual(await ids({ sort: "applicationReference", direction: "desc" }), [id(4), id(3), id(2), id(1)]);
   assert.deepEqual(await ids({ sort: "status", direction: "desc" }), [id(2), id(4), id(1), id(3)]);
 
-  assert.deepEqual(await ids({ search: "alpha" }), [id(2), id(4)]);
+  assert.deepEqual(await ids({ search: records[1].applicationId }), [id(2)]);
   assert.deepEqual(await ids({ status: ApplicationStatus.UNDER_REVIEW }), [id(2), id(4)]);
   assert.deepEqual(await ids({ fundingRoundId: roundB }), [id(3), id(4)]);
   assert.deepEqual(
-    await ids({ search: "alpha", fundingRoundId: roundB, sort: "organizationName", direction: "desc" }),
+    await ids({ search: records[3].applicationId, fundingRoundId: roundB, sort: "applicationReference", direction: "desc" }),
     [id(4)],
   );
 

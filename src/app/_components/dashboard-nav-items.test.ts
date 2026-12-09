@@ -15,6 +15,7 @@ test("shows only implemented navigation items for each role", () => {
     [
       "Overview",
       "Applications",
+      "Funding rounds",
       "Overdue alerts",
       "Analytics",
     ],
@@ -29,8 +30,12 @@ test("shows only implemented navigation items for each role", () => {
     programOfficerItems[1].href,
     "/program-officer/applications",
   );
-  assert.equal(programOfficerItems[2].href, "/program-officer/overdue-alerts");
-  assert.equal(programOfficerItems[3].href, "/program-officer/analytics");
+  assert.equal(
+    programOfficerItems[2].href,
+    "/program-officer/funding-rounds",
+  );
+  assert.equal(programOfficerItems[3].href, "/program-officer/overdue-alerts");
+  assert.equal(programOfficerItems[4].href, "/program-officer/analytics");
   assert.equal(reviewerItems[1].href, "/reviewer/assignments");
   assert.equal(reviewerItems[2].href, "/reviewer/completed-reviews");
 

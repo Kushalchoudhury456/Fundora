@@ -55,7 +55,18 @@ test("accepts every allowlisted assignment sort field and direction", () => {
     );
   }
   assert.deepEqual(
-    buildReviewerAssignmentOrderBy({ sort: "organizationName", direction: "desc" }),
+    buildReviewerAssignmentOrderBy({ sort: "applicationReference", direction: "desc" }),
+    [{ applicationId: "desc" }, { id: "asc" }],
+  );
+  assert.deepEqual(
+    buildReviewerAssignmentOrderBy({ sort: "organizationName", direction: "asc" }),
+    [{ applicationId: "asc" }, { id: "asc" }],
+  );
+  assert.deepEqual(
+    buildReviewerAssignmentOrderBy(
+      { sort: "organizationName", direction: "desc" },
+      true,
+    ),
     [{ application: { organizationName: "desc" } }, { id: "asc" }],
   );
   assert.deepEqual(
@@ -92,6 +103,12 @@ test("rejects invalid, repeated, unsupported, and reviewer-identity assignment l
       ReviewInputValidationError,
       query,
     );
+    assert.equal(
+      parseReviewerAssignmentListQuery(
+        new URLSearchParams({ search: "Evergreen Foundation" }),
+      ).search,
+      "Evergreen Foundation",
+    );
   }
   assert.throws(
     () =>
@@ -100,6 +117,34 @@ test("rejects invalid, repeated, unsupported, and reviewer-identity assignment l
       ),
     ReviewInputValidationError,
   );
+});
+
+test("identity search is limited to applications in non-blind rounds", () => {
+  const where = buildReviewerAssignmentWhere(sessionReviewerId, {
+    search: "grants@example.test",
+  });
+
+  assert.deepEqual(where.OR, [
+    {
+      application: {
+        fundingRound: { blindReviewEnabled: false },
+        OR: [
+          {
+            organizationName: {
+              contains: "grants@example.test",
+              mode: "insensitive",
+            },
+          },
+          {
+            contactEmail: {
+              contains: "grants@example.test",
+              mode: "insensitive",
+            },
+          },
+        ],
+      },
+    },
+  ]);
 });
 
 test("treats empty fundingRoundId and status from the GET form as omitted filters", () => {
@@ -115,33 +160,33 @@ test("treats empty fundingRoundId and status from the GET form as omitted filter
 
   const parsed = parseReviewerAssignmentListQuery(
     new URLSearchParams(
-      "search=green&fundingRoundId=&status=&sort=organizationName&direction=desc&page=2&pageSize=10",
+      `search=APP-${roundId.toUpperCase()}&fundingRoundId=&status=&sort=applicationReference&direction=desc&page=2&pageSize=10`,
     ),
   );
   assert.deepEqual(parsed, {
     page: 2,
     pageSize: 10,
-    search: "green",
+    search: roundId,
     fundingRoundId: undefined,
     status: undefined,
-    sort: "organizationName",
+    sort: "applicationReference",
     direction: "desc",
   });
   assert.deepEqual(buildReviewerAssignmentWhere(sessionReviewerId, parsed), {
     reviewerId: sessionReviewerId,
     removedAt: null,
     completedAt: null,
+    applicationId: roundId,
     application: {
       status: { in: ["ASSIGNED", "UNDER_REVIEW"] },
       conflictDeclarations: { none: { reviewerId: sessionReviewerId } },
-      organizationName: { contains: "green", mode: "insensitive" },
     },
   });
 });
 
 test("assignment list where clause always scopes to the session reviewer and keeps eligibility rules", () => {
   const where = buildReviewerAssignmentWhere(sessionReviewerId, {
-    search: "green",
+    search: roundId,
     fundingRoundId: roundId,
     status: "UNDER_REVIEW",
   });
@@ -150,11 +195,11 @@ test("assignment list where clause always scopes to the session reviewer and kee
     reviewerId: sessionReviewerId,
     removedAt: null,
     completedAt: null,
+    applicationId: roundId,
     application: {
       status: "UNDER_REVIEW",
       conflictDeclarations: { none: { reviewerId: sessionReviewerId } },
       fundingRoundId: roundId,
-      organizationName: { contains: "green", mode: "insensitive" },
     },
   });
   assert.deepEqual(

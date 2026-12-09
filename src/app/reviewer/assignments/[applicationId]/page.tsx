@@ -89,7 +89,7 @@ async function ReviewerAssignmentContent({
                 ) : null}
               </div>
               <h2 className="mt-3 break-words text-2xl font-semibold tracking-tight sm:text-3xl">
-                {application.organizationName}
+                {application.reference}
               </h2>
               <p className="mt-2 text-sm text-muted">
                 {application.fundingRound.name}
@@ -100,14 +100,26 @@ async function ReviewerAssignmentContent({
             </p>
           </div>
           <dl className="grid gap-x-10 md:grid-cols-2">
-            <div className="border-b border-border py-4">
-              <dt className="text-xs font-semibold uppercase tracking-wide text-muted">
-                Contact email
-              </dt>
-              <dd className="mt-1.5 break-words text-sm font-medium">
-                {application.contactEmail}
-              </dd>
-            </div>
+            {application.organizationName ? (
+              <>
+                <div className="border-b border-border py-4">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    Applicant organization
+                  </dt>
+                  <dd className="mt-1.5 break-words text-sm font-medium">
+                    {application.organizationName}
+                  </dd>
+                </div>
+                <div className="border-b border-border py-4">
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-muted">
+                    Applicant contact email
+                  </dt>
+                  <dd className="mt-1.5 break-words text-sm font-medium">
+                    {application.contactEmail}
+                  </dd>
+                </div>
+              </>
+            ) : null}
             <div className="border-b border-border py-4">
               <dt className="text-xs font-semibold uppercase tracking-wide text-muted">
                 Amount requested (USD)
@@ -135,7 +147,6 @@ async function ReviewerAssignmentContent({
         <ReviewWorkspaceForm
           applicationId={application.id}
           initialReview={assignment.review}
-          organizationName={application.organizationName}
         />
       </div>
     </DashboardShell>

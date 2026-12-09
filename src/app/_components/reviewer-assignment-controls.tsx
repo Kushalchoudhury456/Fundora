@@ -4,17 +4,20 @@ import {
   ASSIGNMENT_SORT_DIRECTIONS,
   ASSIGNMENT_SORT_FIELDS,
   ASSIGNMENT_STATUS_FILTERS,
+  isReviewApplicationId,
   type AssignmentSortDirection,
   type AssignmentSortField,
   type ReviewerAssignmentListQuery,
 } from "@/lib/reviews/validation";
+import { formatApplicationReference } from "@/lib/reviews/identity-masking";
 
 const ASSIGNMENTS_PATH = "/reviewer/assignments";
 
 const sortLabels: Record<AssignmentSortField, string> = {
+  applicationReference: "Application reference",
+  organizationName: "Organization name",
   dueDate: "Due date",
   assignedAt: "Assignment date",
-  organizationName: "Organization",
   status: "Application status",
 };
 const directionLabels: Record<AssignmentSortDirection, string> = {
@@ -37,7 +40,12 @@ export function reviewerAssignmentsHref(
   params.set("sort", query.sort);
   params.set("direction", query.direction);
   if (query.search) {
-    params.set("search", query.search);
+    params.set(
+      "search",
+      isReviewApplicationId(query.search)
+        ? formatApplicationReference(query.search)
+        : query.search,
+    );
   }
   if (query.fundingRoundId) {
     params.set("fundingRoundId", query.fundingRoundId);
@@ -79,16 +87,23 @@ export function ReviewerAssignmentControls({
         <input name="pageSize" type="hidden" value={query.pageSize} />
         <div>
           <label className={labelClass} htmlFor="assignment-search">
-            Search organization
+            Search assignments
           </label>
           <input
             className={fieldClass}
-            defaultValue={query.search}
+            defaultValue={
+              query.search && isReviewApplicationId(query.search)
+                ? formatApplicationReference(query.search)
+                : query.search
+            }
             id="assignment-search"
             maxLength={100}
             name="search"
             type="search"
           />
+          <p className="mt-1 text-xs leading-5 text-muted">
+            Search by reference, organization, or contact email. Identity searches only match rounds without blind review; mixed blind-review results sort by application reference.
+          </p>
         </div>
         <div>
           <label className={labelClass} htmlFor="assignment-round">

@@ -17,6 +17,7 @@ import type {
 const principal: TimelinePrincipal = {
   id: "00000000-0000-4000-8000-000000000001",
   displayName: "Program Officer",
+  email: "officer@fundora.test",
   role: UserRole.PROGRAM_OFFICER,
 };
 

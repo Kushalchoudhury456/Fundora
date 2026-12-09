@@ -33,7 +33,7 @@ import type {
   CompletedReviewForOwner,
   CompletedReviewForReviewer,
   ProgramOfficerNotification,
-  ReviewRecord,
+  ReviewerReview,
   ReviewerAssignment,
   ReviewerAssignmentPage,
 } from "./service";
@@ -59,12 +59,12 @@ export type ReviewHandlerService = {
     reviewerId: string,
     applicationId: string,
     input: ReturnType<typeof parseReviewDraftInput>,
-  ) => Promise<ReviewRecord>;
+  ) => Promise<ReviewerReview>;
   completeReview: (
     reviewerId: string,
     applicationId: string,
     input: ReturnType<typeof parseReviewCompletionInput>,
-  ) => Promise<ReviewRecord>;
+  ) => Promise<ReviewerReview>;
   declareConflict: (
     reviewerId: string,
     applicationId: string,

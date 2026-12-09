@@ -15,6 +15,10 @@ import type {
   TimelinePrincipal,
 } from "./types";
 import {
+  redactReviewerVisibleText,
+  type ApplicantIdentity,
+} from "@/lib/reviews/identity-masking";
+import {
   encodeTimelineCursor,
   type TimelineCursor,
 } from "./validation";
@@ -35,13 +39,33 @@ type TimelineEventRow = {
   payload: Prisma.JsonValue | null;
   createdAt: string;
   actorDisplayName: string | null;
+  actorEmail: string | null;
+  organizationName: string | null;
+  contactEmail: string | null;
+  blindReviewEnabled: boolean | null;
+};
+
+type TimelineApplicationContext = ApplicantIdentity & {
+  id: string;
+  blindReviewEnabled: boolean;
 };
 
 type GrantApplicationLookup = {
   findFirst(args: {
     where: Prisma.GrantApplicationWhereInput;
-    select: { id: true };
-  }): Promise<{ id: string } | null>;
+    select: {
+      id: true;
+      organizationName: true;
+      contactEmail: true;
+      fundingRound: { select: { blindReviewEnabled: true } };
+    };
+  }): Promise<
+    | (ApplicantIdentity & {
+        id: string;
+        fundingRound: { blindReviewEnabled: boolean };
+      })
+    | null
+  >;
 };
 
 type ReviewerAssignmentLookup = {
@@ -61,9 +85,12 @@ type TimelineEventCreate = {
     };
     select: {
       createdAt: true;
-      actor: { select: { displayName: true } };
+      actor: { select: { displayName: true; email: true } };
     };
-  }): Promise<{ createdAt: Date; actor: { displayName: string } }>;
+  }): Promise<{
+    createdAt: Date;
+    actor: { displayName: string; email: string };
+  }>;
 };
 
 type TimelineTransactionClient = {
@@ -127,7 +154,10 @@ const APPLICATION_STATUSES = new Set<string>(
   Object.values(ApplicationStatus),
 );
 
-function projectEvent(row: TimelineEventRow): TimelineEventView {
+function projectEvent(
+  row: TimelineEventRow,
+  principal: TimelinePrincipal,
+): TimelineEventView {
   const base = { createdAt: row.createdAt };
 
   switch (row.eventType) {
@@ -161,11 +191,28 @@ function projectEvent(row: TimelineEventRow): TimelineEventView {
       ) {
         throw new Error("A comment timeline event has an invalid projection.");
       }
+      const comment =
+        principal.role === UserRole.REVIEWER
+          ? redactReviewerVisibleText(
+              payload.comment,
+              {
+                organizationName: row.organizationName,
+                contactEmail: row.contactEmail,
+              },
+              {
+                displayName: row.actorDisplayName,
+                email: row.actorEmail,
+              },
+              row.blindReviewEnabled === true,
+            )
+          : payload.comment;
       return {
         ...base,
         type: TimelineEventType.COMMENT,
-        comment: payload.comment,
-        authorDisplayName: row.actorDisplayName,
+        comment,
+        ...(principal.role === UserRole.PROGRAM_OFFICER
+          ? { authorDisplayName: row.actorDisplayName }
+          : {}),
       };
     }
     default:
@@ -204,8 +251,29 @@ function buildTimelinePageQuery(
         WHEN event."eventType"::text = 'COMMENT' THEN actor."displayName"
         ELSE NULL
       END AS "actorDisplayName"
+      ,
+      CASE
+        WHEN event."eventType"::text = 'COMMENT' THEN actor."email"
+        ELSE NULL
+      END AS "actorEmail",
+      CASE
+        WHEN event."eventType"::text = 'COMMENT' THEN application."organizationName"
+        ELSE NULL
+      END AS "organizationName",
+      CASE
+        WHEN event."eventType"::text = 'COMMENT' THEN application."contactEmail"
+        ELSE NULL
+      END AS "contactEmail",
+      CASE
+        WHEN event."eventType"::text = 'COMMENT' THEN funding_round."blindReviewEnabled"
+        ELSE NULL
+      END AS "blindReviewEnabled"
     FROM "timeline_events" AS event
     INNER JOIN "users" AS actor ON actor."id" = event."actorId"
+    INNER JOIN "grant_applications" AS application
+      ON application."id" = event."applicationId"
+    INNER JOIN "funding_rounds" AS funding_round
+      ON funding_round."id" = application."fundingRoundId"
     WHERE event."applicationId" = ${applicationId}::uuid
       AND event."eventType"::text IN (${Prisma.join(APPROVED_EVENT_TYPES)})
       ${cursorPredicate}
@@ -218,35 +286,65 @@ async function hasAccess(
   client: TimelineTransactionClient,
   principal: TimelinePrincipal,
   applicationId: string,
-): Promise<boolean> {
+): Promise<TimelineApplicationContext | null> {
   if (principal.role === UserRole.PROGRAM_OFFICER) {
-    return (
-      (await client.grantApplication.findFirst({
-        where: { id: applicationId, ownerId: principal.id },
-        select: { id: true },
-      })) !== null
-    );
+    const application = await client.grantApplication.findFirst({
+      where: { id: applicationId, ownerId: principal.id },
+      select: {
+        id: true,
+        organizationName: true,
+        contactEmail: true,
+        fundingRound: { select: { blindReviewEnabled: true } },
+      },
+    });
+    return application
+      ? {
+          id: application.id,
+          organizationName: application.organizationName,
+          contactEmail: application.contactEmail,
+          blindReviewEnabled: application.fundingRound.blindReviewEnabled,
+        }
+      : null;
   }
 
   if (principal.role !== UserRole.REVIEWER) {
-    return false;
+    return null;
   }
 
-  return (
-    (await client.reviewerAssignmentEpisode.findFirst({
-      where: buildReviewerAssignmentAccessWhere(applicationId, principal.id),
-      select: { id: true },
-    })) !== null
-  );
+  const assignment = await client.reviewerAssignmentEpisode.findFirst({
+    where: buildReviewerAssignmentAccessWhere(applicationId, principal.id),
+    select: { id: true },
+  });
+  if (!assignment) {
+    return null;
+  }
+  const application = await client.grantApplication.findFirst({
+    where: { id: applicationId },
+    select: {
+      id: true,
+      organizationName: true,
+      contactEmail: true,
+      fundingRound: { select: { blindReviewEnabled: true } },
+    },
+  });
+  return application
+    ? {
+        id: application.id,
+        organizationName: application.organizationName,
+        contactEmail: application.contactEmail,
+        blindReviewEnabled: application.fundingRound.blindReviewEnabled,
+      }
+    : null;
 }
 
 function projectPage(
   rows: TimelineEventRow[],
   applicationId: string,
+  principal: TimelinePrincipal,
 ): TimelinePage {
   const hasMore = rows.length > TIMELINE_PAGE_SIZE;
   const pageRows = rows.slice(0, TIMELINE_PAGE_SIZE);
-  const events = pageRows.map(projectEvent);
+  const events = pageRows.map((row) => projectEvent(row, principal));
   const lastRow = pageRows[pageRows.length - 1];
 
   return {
@@ -278,7 +376,7 @@ export function createApplicationTimelineRepository(
           const rows = await transaction.$queryRaw<TimelineEventRow[]>(
             buildTimelinePageQuery(applicationId, cursor),
           );
-          return projectPage(rows, applicationId);
+          return projectPage(rows, applicationId, principal);
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
       );
@@ -305,7 +403,12 @@ export function createApplicationTimelineRepository(
           );
         }
 
-        if (!(await hasAccess(transaction, principal, applicationId))) {
+        const applicant = await hasAccess(
+          transaction,
+          principal,
+          applicationId,
+        );
+        if (!applicant) {
           return null;
         }
 
@@ -318,15 +421,25 @@ export function createApplicationTimelineRepository(
           },
           select: {
             createdAt: true,
-            actor: { select: { displayName: true } },
+            actor: { select: { displayName: true, email: true } },
           },
         });
 
         return {
           type: TimelineEventType.COMMENT,
           createdAt: event.createdAt.toISOString(),
-          comment,
-          authorDisplayName: event.actor.displayName,
+          comment:
+            principal.role === UserRole.REVIEWER
+              ? redactReviewerVisibleText(
+                  comment,
+                  applicant,
+                  event.actor,
+                  applicant.blindReviewEnabled,
+                )
+              : comment,
+          ...(principal.role === UserRole.PROGRAM_OFFICER
+            ? { authorDisplayName: event.actor.displayName }
+            : {}),
         };
       });
     },
