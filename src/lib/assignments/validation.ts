@@ -26,10 +26,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function futureDueDateError(value: unknown, now: Date): string | null {
+function parseDueDate(value: unknown): string | null {
   const dueDate = typeof value === "string" ? value.trim() : "";
   if (!DATE_PATTERN.test(dueDate)) {
-    return "Enter a valid due date.";
+    return null;
   }
 
   const parsedDate = new Date(`${dueDate}T00:00:00.000Z`);
@@ -37,6 +37,14 @@ function futureDueDateError(value: unknown, now: Date): string | null {
     Number.isNaN(parsedDate.getTime()) ||
     parsedDate.toISOString().slice(0, 10) !== dueDate
   ) {
+    return null;
+  }
+  return dueDate;
+}
+
+function futureDueDateError(value: unknown, now: Date): string | null {
+  const dueDate = parseDueDate(value);
+  if (dueDate === null) {
     return "Enter a valid due date.";
   }
   if (dueDate <= now.toISOString().slice(0, 10)) {
@@ -102,7 +110,6 @@ export function parseCreateAssignmentInput(
 
 export function parseUpdateAssignmentDueDateInput(
   value: unknown,
-  now: Date = new Date(),
 ): UpdateAssignmentDueDateInput {
   if (!isRecord(value)) {
     throw new AssignmentInputValidationError({
@@ -118,16 +125,15 @@ export function parseUpdateAssignmentDueDateInput(
   }
 
   const rawDueDate = value.dueDate;
-  const dueDate = typeof rawDueDate === "string" ? rawDueDate.trim() : "";
-  const dueDateError = futureDueDateError(rawDueDate, now);
-  if (dueDateError) {
-    errors.dueDate = dueDateError;
+  const dueDate = parseDueDate(rawDueDate);
+  if (dueDate === null) {
+    errors.dueDate = "Enter a valid due date.";
   }
   if (!("dueDate" in value)) {
     errors.dueDate = "This field is required.";
   }
 
-  if (Object.keys(errors).length > 0) {
+  if (dueDate === null || Object.keys(errors).length > 0) {
     throw new AssignmentInputValidationError(errors);
   }
 

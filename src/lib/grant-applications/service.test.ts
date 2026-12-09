@@ -45,11 +45,17 @@ function application(
     status?: ApplicationStatus;
     createdAt?: string;
     submissionDate?: string;
+    hasOverdueAssignment?: boolean;
   } = {},
-): { ownerId: string; record: GrantApplicationRecord } {
+): {
+  ownerId: string;
+  hasOverdueAssignment: boolean;
+  record: GrantApplicationRecord;
+} {
   const ownerId = options.ownerId ?? actorId;
   return {
     ownerId,
+    hasOverdueAssignment: options.hasOverdueAssignment ?? false,
     record: {
       id: options.id ?? "00000000-0000-4000-8000-000000000020",
       organizationName: options.organizationName ?? "Green Future Foundation",
@@ -86,6 +92,7 @@ function createMemoryRepository(
   let nextId = 30;
   let failTimelineWrite = false;
   let completedReviewCount = 0;
+  let listedCurrentUtcDate: string | null = null;
   let transactionTail: Promise<void> = Promise.resolve();
 
   function cloneStored(
@@ -93,6 +100,7 @@ function createMemoryRepository(
   ): ReturnType<typeof application> {
     return {
       ownerId: stored.ownerId,
+      hasOverdueAssignment: stored.hasOverdueAssignment,
       record: {
         ...stored.record,
         fundingRound: { ...stored.record.fundingRound },
@@ -107,10 +115,20 @@ function createMemoryRepository(
     async listApplications(
       ownerId: string,
       query: ApplicationListQuery,
+      currentUtcDate: string,
     ) {
+      listedCurrentUtcDate = currentUtcDate;
       const search = query.search.toLowerCase();
       const matching = [...records.values()]
         .filter((stored) => stored.ownerId === ownerId)
+        .filter(
+          (stored) =>
+            !query.programOfficerId ||
+            stored.ownerId === query.programOfficerId,
+        )
+        .filter(
+          (stored) => !query.overdue || stored.hasOverdueAssignment,
+        )
         .filter((stored) =>
           query.view === "archived"
             ? stored.record.archivedAt !== null
@@ -254,7 +272,11 @@ function createMemoryRepository(
             decidedAt: null,
             decisionRationale: null,
           };
-          workingRecords.set(id, { ownerId: data.ownerId, record: created });
+          workingRecords.set(id, {
+            ownerId: data.ownerId,
+            hasOverdueAssignment: false,
+            record: created,
+          });
           return created;
         },
         async updateOwnedApplication(id, ownerId, patch: ApplicationPatch) {
@@ -319,6 +341,9 @@ function createMemoryRepository(
     records,
     timelineEvents,
     statusUpdates,
+    get listedCurrentUtcDate() {
+      return listedCurrentUtcDate;
+    },
     failTimelineWrite(value: boolean) {
       failTimelineWrite = value;
     },
@@ -343,6 +368,8 @@ const activeQuery: ApplicationListQuery = {
   page: 1,
   pageSize: 25,
   search: "",
+  programOfficerId: undefined,
+  overdue: false,
   view: "active",
   sort: "createdAt",
   direction: "desc",
@@ -793,6 +820,71 @@ test("active and archived lists remain separate and pagination is applied to res
   assert.equal(archived.applications[0].organizationName, "Archived Green Network");
 });
 
+test("overdue and owner filters combine before pagination and preserve owner isolation", async () => {
+  const records = [
+    application({
+      id: "00000000-0000-4000-8000-000000000020",
+      organizationName: "Green Overdue One",
+      status: ApplicationStatus.UNDER_REVIEW,
+      hasOverdueAssignment: true,
+    }),
+    application({
+      id: "00000000-0000-4000-8000-000000000021",
+      organizationName: "Green Overdue Two",
+      status: ApplicationStatus.UNDER_REVIEW,
+      hasOverdueAssignment: true,
+    }),
+    application({
+      id: "00000000-0000-4000-8000-000000000022",
+      organizationName: "Green Not Overdue",
+      status: ApplicationStatus.UNDER_REVIEW,
+    }),
+    application({
+      id: "00000000-0000-4000-8000-000000000023",
+      ownerId: otherActorId,
+      organizationName: "Green Other Owner",
+      status: ApplicationStatus.UNDER_REVIEW,
+      hasOverdueAssignment: true,
+    }),
+  ];
+  const memory = createMemoryRepository(records);
+  const service = createApplicationService(
+    memory.repository,
+    () => new Date("2026-12-09T16:00:00.000Z"),
+  );
+  const filteredQuery: ApplicationListQuery = {
+    ...activeQuery,
+    pageSize: 1,
+    search: "green",
+    status: ApplicationStatus.UNDER_REVIEW,
+    programOfficerId: actorId,
+    overdue: true,
+  };
+
+  const firstPage = await service.listApplications(actorId, filteredQuery);
+  const secondPage = await service.listApplications(actorId, {
+    ...filteredQuery,
+    page: 2,
+  });
+  const otherOwnerFilter = await service.listApplications(actorId, {
+    ...filteredQuery,
+    programOfficerId: otherActorId,
+  });
+
+  assert.equal(firstPage.pagination.total, 2);
+  assert.equal(firstPage.pagination.totalPages, 2);
+  assert.equal(firstPage.applications.length, 1);
+  assert.equal(secondPage.pagination.total, 2);
+  assert.equal(secondPage.applications.length, 1);
+  assert.notEqual(
+    firstPage.applications[0].id,
+    secondPage.applications[0].id,
+  );
+  assert.equal(otherOwnerFilter.pagination.total, 0);
+  assert.deepEqual(otherOwnerFilter.applications, []);
+  assert.equal(memory.listedCurrentUtcDate, "2026-12-09");
+});
+
 test("sorting orders every allowlisted field in both directions with an id tie-breaker", async () => {
   const idOf = (n: number) => `00000000-0000-4000-8000-0000000001${n}0`;
   const records = [
@@ -923,8 +1015,12 @@ test(
         const transaction = createApplicationTransaction(databaseTransaction);
         const repository: ApplicationRepository = {
           listFundingRounds: () => applicationRepository.listFundingRounds(),
-          listApplications: (ownerId, query) =>
-            applicationRepository.listApplications(ownerId, query),
+          listApplications: (ownerId, query, currentUtcDate) =>
+            applicationRepository.listApplications(
+              ownerId,
+              query,
+              currentUtcDate,
+            ),
           findOwnedApplication: (id, ownerId) =>
             transaction.findOwnedApplication(id, ownerId),
           transaction: (work) => work(transaction),

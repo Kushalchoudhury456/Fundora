@@ -5,9 +5,9 @@ you picked one. At least five entries. For each: what you chose, what you reject
 one entry must be a decision you later reversed — say what changed your mind. It can be any entry
 below, not necessarily the last one; add a **Later reversed:** line to whichever one it is.
 
-No decision has actually been reversed yet. Do not invent a reversal; record one only if an accepted
-decision is later reconsidered and reversed. The assignment's genuine-reversal requirement remains
-outstanding.
+DEC-002 below records a genuine reversal: the original policy that made archived applications
+alertable was later revised to exclude them from Program Officer overdue alerts. The original
+decision and its reasoning remain in the record.
 
 **Status note:** Each decision's status distinguishes approval from implementation and verification.
 Requirements R1–R7 are complete. R8 implementation and dedicated live database verification are
@@ -16,8 +16,12 @@ session, direct navigation to `/program-officer/analytics` redirected to Reviewe
 verifies that tested direct-access restriction, not every possible role or authorization scenario.
 R9 implementation and verification are complete, including automated tests, real PostgreSQL
 pagination verification, browser verification of the Load Older action, and production-build
-checks. Not every authorization scenario or TRUNCATE behavior has been tested. R10 has not
-started.
+checks. Not every authorization scenario or TRUNCATE behavior has been tested. R10's revised archive-exclusion policy is implemented, and its targeted Neon integration tests and
+dedicated concurrent-dismissal test passed. Manual browser verification confirmed alert suppression
+on archive, eligibility after restoration when the revision was not dismissed, dismissal
+persistence through archive and restore for the same revision, eligibility after a new overdue
+due-date revision, and preservation of assignment and completed-review history. Archived-assignment
+capacity behavior remains unverified.
 
 ## Decision 1 — DEC-001 — Handling a conflict declared after assignment
 
@@ -54,7 +58,7 @@ started.
 
 ## Decision 2 — DEC-002 — Archiving does not cancel assignments
 
-- **Status:** Accepted and implemented; unit and Neon rollback/locking tests passed
+- **Status:** Revised; archived applications are excluded from overdue alerts and the current policy has passed targeted Neon tests and manual browser verification; archived-assignment capacity behavior remains unverified
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** The assignment distinguishes archiving an application from
   destroying its review history, but does not state that archiving cancels assignments. It also
@@ -76,12 +80,12 @@ started.
   1. Treat archive as visibility-only; keep incomplete assignments active and alertable.
   2. Treat archive as cancellation; exclude its assignments from capacity and alerts, or remove
      those assignments automatically.
-- **Chosen:** Archiving hides an application from default views but does not cancel its
-  assignments. Active, incomplete assignments on archived applications continue counting toward the
-  reviewer's five-active-assignment limit and continue appearing in Program Officer overdue
-  alerts. Label those alerts **Archived**. Completing or explicitly removing an assignment removes
-  its overdue alert. A changed due date must allow an alert to reappear when that new due date
-  becomes overdue.
+- **Original choice (later revised):** Archiving hides an application from default views but does
+  not cancel its assignments. Active, incomplete assignments on archived applications continue
+  counting toward the reviewer's five-active-assignment limit and continue appearing in Program
+  Officer overdue alerts. Label those alerts **Archived**. Completing or explicitly removing an
+  assignment removes its overdue alert. A changed due date must allow an alert to reappear when
+  that new due date becomes overdue.
 - **Rejected:** Excluding archived applications from the active-assignment count and overdue-alert
   query, or silently removing assignments on archive.
 - **Why:** The README says archiving hides the application without destroying review history; it
@@ -89,26 +93,36 @@ started.
   completion and due date, without an archive exception. Excluding archived assignments could
   silently free reviewer capacity and hide missed work. Explicit removal provides a visible way
   for a PO to end an assignment.
-- **Trade-offs and risks:** Archived work can continue consuming a reviewer's capacity and can
-  create alerts that a PO may consider stale. The UI must identify archived applications and make
-  the assignment-removal path clear. This decision assumes archive is not a cancellation action.
-  If the organization later defines archive as cancellation, that behavior should be reconsidered
-  as a new decision rather than inferred.
+- **Trade-offs and risks (original choice):** Archived work can continue consuming a reviewer's
+  capacity and can create alerts that a PO may consider stale. The current policy preserves the
+  assignment and capacity treatment while suppressing alerts during archive.
 - **AI discussion:** The earlier recommendation was to include archived assignments based on the
   README's archive and overdue wording. The implementation-plan DOCX proposes excluding archived
   applications from alerts. The user reviewed the alternatives and explicitly accepted the choice
   above; the DOCX proposal was not treated as an assignment requirement.
-- **Implementation implications:** Archive/restore changes application visibility only. Capacity
-  and overdue queries must not exclude records solely because the application is archived. The
-  alert UI must display an Archived label. Completion and explicit assignment removal must stop
-  the alert. Due-date changes must create a new alert-eligible deadline generation.
-- **Affected files:** This decision record, [architecture.md](architecture.md), and
-  [schema.md](schema.md) document the accepted policy. Application code and migrations have not
-  been changed.
-- **Verification plan:** With an archived application and an active, incomplete assignment, verify
-  that the assignment still consumes capacity and appears as an Archived overdue alert after its due
-  date. Verify completion and explicit removal clear the alert. Dismiss an alert, change its due
-  date, and verify it returns when the new deadline passes. These tests have **not** been run.
+- **Implementation implications:** Archive/restore does not cancel or delete assignments, episodes,
+  reviews, due-date revisions, or dismissal records. Archived applications are excluded from
+  overdue-alert retrieval, and dismissal requests for them are rejected. Restoring an overdue
+  assignment makes it eligible unless that Program Officer dismissed the same due-date revision;
+  changing the due date creates a new revision that can become eligible.
+- **Later reversed (December 9, 2026):** I revised the alert part of this decision after
+  reconsidering the Goal 10 query policy and approving the explicit archive rule. Archiving still
+  does not cancel or delete assignment or review history. Archived applications no longer appear
+  in Program Officer overdue alerts, and dismissal requests for archived applications are rejected.
+  Restoring an overdue assignment makes it eligible again unless a dismissal exists for the same
+  Program Officer and due-date revision. A new overdue due-date revision can become eligible while
+  the prior dismissal record remains intact. The capacity decision was not changed.
+- **Affected files:** This decision record, [architecture.md](architecture.md),
+  [daily-progress-log.md](daily-progress-log.md), and [SUBMISSION.md](../SUBMISSION.md) record the
+  revised policy. No schema change was required.
+- **Verification plan/results:** The current targeted Neon integration tests passed (2 passed,
+  0 failed, 0 skipped), and the dedicated concurrent-dismissal Neon test passed (1 passed,
+  0 failed, 0 skipped). Focused automated tests cover archived dismissal rejection and alert-list
+  and navigation-badge refresh. Manual browser verification confirmed alert suppression on archive,
+  eligibility after restoration when the revision was not dismissed, dismissal persistence through
+  archive and restore for the same revision, eligibility after a new overdue due-date revision, and
+  preservation of assignment and completed-review history. Archived-assignment capacity behavior
+  is not verified.
 - **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision 3 — DEC-003 — Program Officer application visibility
@@ -169,7 +183,7 @@ started.
 
 ## Decision 6 — DEC-006 — Per-PO alert dismissal and due-date revisions
 
-- **Status:** Accepted (implementation pending; not verified)
+- **Status:** Accepted; per-PO, due-date-revision-specific dismissal implemented and verified for the recorded scenarios
 - **Decision date:** 2026-12-06
 - **Requirement / problem:** A PO can dismiss an overdue alert, but a changed due date that later
   passes must make the alert return.
@@ -188,10 +202,20 @@ started.
   than stored as a separate alert row.
 - **Implementation implications:** Store `dueDateRevision` on each assignment episode. Store
   `assignmentEpisodeId`, `programOfficerId`, `dismissedRevision`, and dismissal timestamp in
-  `AlertDismissal`; enforce uniqueness per episode/PO/revision. Include archived assignments per
-  DEC-002.
-- **Verification plan:** Test independent PO dismissals, same-revision dismissal, changed date,
-  changed-back date, completion, removal, and archived overdue assignments. Not run.
+  `AlertDismissal`; enforce uniqueness per episode/PO/revision. Exclude archived applications from
+  overdue-alert retrieval under the revised DEC-002 policy; restoration reuses the same
+  revision-specific dismissal.
+- **Verification plan/results:** The targeted Neon tests passed (2 passed, 0 failed, 0 skipped)
+  and verified overdue-alert ownership, assignment lifecycle eligibility, the UTC overdue
+  boundary, revision-aware and owner-scoped dismissal, and idempotency. Earlier manual browser
+  verification of overdue-alert dismissal covered the previous archived-alert policy; it does not
+  verify the current archive-exclusion behavior. The dedicated concurrent-dismissal Neon test passed
+  (1 passed, 0 failed, 0 skipped; approximately 8.24 seconds; exit code 0): it observed PostgreSQL
+  lock contention between independent transactions, both requests succeeded, and exactly one
+  dismissal record existed for the same assignment, Program Officer, and revision. The disposable
+  branch was deleted after verification. These results cover the recorded scenarios, not every
+  case in the original plan; in particular, they do not establish every independent-PO,
+  changed-back-date, completion, or removal combination.
 - **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision 7 — DEC-007 — Funding decision fields
@@ -309,15 +333,17 @@ started.
 
 - **Status:** Accepted (implementation pending; not verified)
 - **Decision date:** 2026-12-06
-- **Requirement / problem:** DEC-002 keeps archived assignments active and overdue, but hiding
-  those applications from reviewers could strand work while it still consumes capacity.
+- **Requirement / problem:** DEC-002 keeps archived assignments active, but hiding those
+  applications from reviewers could strand work while it still consumes capacity. The revised
+  DEC-002 policy excludes archived applications from PO overdue alerts.
 - **Question investigated:** Can a reviewer finish an existing assignment when its application is
   archived?
 - **Approaches considered:** (1) Hide archived applications from every reviewer view. (2) Keep
   assigned archived applications available in the reviewer's assignment workflow while hiding
   them from default application browsing.
 - **Chose:** Reviewers can continue completing existing assignments on archived applications.
-  Active, incomplete archived work counts toward capacity and overdue alerts as required by DEC-002.
+  Active, incomplete archived work continues to count toward capacity under DEC-002, but is
+  excluded from PO overdue alerts while the application is archived.
 - **Rejected:** Treating archive as a barrier to existing review work.
 - **Why:** Archive is not cancellation under DEC-002; retaining reviewer access lets the reviewer
   complete work and release capacity rather than leaving an inaccessible active assignment.
@@ -327,9 +353,9 @@ started.
 - **Implementation implications:** Reviewer assignment queries include active assignments for
   archived applications; general application lists continue excluding archived records by
   default. Server authorization remains assignment-scoped.
-- **Verification plan:** Verify archived assigned work remains openable and reviewable, appears
-  with an Archived label, counts toward capacity, and stops counting/alerting when completed or
-  explicitly removed. Not run.
+- **Verification plan:** Verify archived assigned work remains openable and reviewable and confirm
+  its capacity treatment. Confirm it is excluded from PO overdue alerts while archived and, after
+  restoration, is eligible only when no matching revision-specific dismissal exists. Not run.
 - **Learning:** See [engineering-journal.md](engineering-journal.md#product-decisions-that-affect-later-work).
 
 ## Decision 13 — DEC-013 — Draft completeness and completion validation
@@ -542,11 +568,11 @@ Statuses distinguish approval from implementation and verification.
 | Decision ID | Topic | Status |
 |---|---|---|
 | DEC-001 | Conflict declared after assignment | Accepted; implemented and unit-tested |
-| DEC-002 | Archived assignments remain active and alertable | Accepted |
+| DEC-002 | Archived assignments remain active; archived applications are excluded from overdue alerts | Revised; current alert policy passed targeted Neon tests; browser and capacity verification remain outstanding |
 | DEC-003 | PO visibility by application owner | Accepted; implemented |
 | DEC-004 | Separate assignment episodes and review records | Accepted; implemented |
 | DEC-005 | Visibility of completed reviews to reviewers | Accepted; implemented |
-| DEC-006 | Per-PO alert dismissal tied to due-date revision | Accepted |
+| DEC-006 | Per-PO alert dismissal tied to due-date revision | Accepted; implemented and verified for the recorded scenarios |
 | DEC-007 | Funded/Rejected decision fields | Accepted |
 | DEC-008 | Bulk assignment due date | Accepted; implemented and verified |
 | DEC-009 | Duplicate assignment behavior/report reason | Accepted; implemented and verified |
@@ -570,6 +596,8 @@ test suites reported 39 passed, 0 failed, 0 skipped; the full database-independe
 reported 342 total, 321 passed, 0 failed, 21 skipped; real PostgreSQL pagination verification
 against the disposable Neon branch passed 13 checks; and browser verification included the Load
 Older action. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` passed.
-The disposable Neon branch was deleted and the normal development environment restored. R10 has
-not started. No decision has actually been reversed yet; the assignment's genuine-reversal
-requirement remains outstanding.
+The disposable Neon branch was deleted and the normal development environment restored. R10's
+revised archive-exclusion policy is implemented, and targeted Neon integration tests and the
+dedicated concurrent-dismissal test passed; the disposable concurrency branch was manually deleted
+after verification. Current-policy archive/restore browser verification remains outstanding.
+DEC-002 is the genuine reversed decision documented above.

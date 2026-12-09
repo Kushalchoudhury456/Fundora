@@ -93,6 +93,10 @@ async function ApplicationsPageContent({
         <ProgramOfficerCompletedReviewExport fundingRounds={fundingRounds} />
       }
       fundingRounds={fundingRounds}
+      currentProgramOfficer={{
+        id: user.id,
+        displayName: user.displayName,
+      }}
       query={query}
       result={result}
     />

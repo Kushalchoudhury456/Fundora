@@ -196,10 +196,10 @@ section. It creates a review and completes the corresponding assignment atomical
 the declaration, conditionally removes only incomplete work, preserves draft/history, appends
 timeline events, and notifies the owning PO in one transaction. All reviewer identity is derived
 from the session. The additive migration `20261207150000_add_coi_notifications` was applied to
-Neon. An accidental relation that referenced a nonexistent review notification column was
-removed after the Neon trigger test exposed it; no second migration was needed. Review transaction
-limits were raised after the rollback-safe Neon COI test exceeded Prisma's default five-second
-timeout.
+Neon. The AI-assisted implementation included an incorrect relation to a review notification
+column that did not exist. My Neon trigger test exposed it; I reviewed the failure and removed
+that relation, and no second migration was needed. Review transaction limits were raised after
+the rollback-safe Neon COI test exceeded Prisma's default five-second timeout.
 
 Final validation passed: `npm test` reported 79 passed, 0 failed, and 4 opt-in integration tests
 skipped; the three enabled Neon integration tests passed. Targeted ESLint, `npx tsc --noEmit`,
@@ -225,3 +225,39 @@ rollback/locking test. No Prisma migration or seed edit was needed. `npm test` w
 `FUNDORA_DATABASE_INTEGRATION=1` passed all 96 tests with no skips; Prisma validation,
 `npx tsc --noEmit`, targeted ESLint, and `npm run build` passed. The Neon probes rolled back their
 status and timeline writes.
+
+## Later requirements, reviews, and corrections (paraphrased)
+
+These are summaries of instructions I gave, not copied prompts or a verbatim transcript.
+
+For reviewer assignments, I asked the AI agent to preserve ownership, lifecycle, conflict checks,
+history, and the five-assignment limit while I reviewed the implementation in stages. When I
+manually tried to remove an assignment and the browser rejected the request, I asked for a fix
+that kept server validation strict. The client was changed to send an explicit empty JSON body,
+and I checked that removal persisted after refreshing the page.
+
+For the later list and dashboard work, I asked for server-side search, filters, sorting, pagination,
+and analytics without trusting client-supplied reviewer identity or weakening existing access
+rules. I reviewed the controls and dashboard manually. When I found empty filter values were being
+rejected, I asked for those empty values to behave as omitted filters while invalid values remained
+rejected.
+
+For R7–R9, I asked for the required bulk assignment and export, analytics, and timeline/comment
+workflows while keeping owner access and append-only history intact. I reviewed dashboard output
+and timeline paging in the browser. During cursor review, I noticed that reversible Base64 could
+reveal an internal event ID, so I chose an encrypted cursor and asked for tests covering opacity,
+tampering, and pagination.
+
+For R10, I asked for owner-scoped overdue alerts and dismissals tied to the due-date revision,
+including the accepted archived-assignment behavior. I separately asked for a concurrent
+dismissal test using independent clients and real PostgreSQL lock observation on a disposable
+Neon branch, without changing production logic. After I ran it and deleted the branch, I asked
+that the actual test result be recorded while keeping R10 in progress until the complete
+requirement review. I kept this test separate from the five-active-assignment concurrency
+requirement; the dismissal result does not verify DEC-011.
+
+Throughout, I used the AI agent to help with bounded implementation, investigation, and
+documentation. I made the product decisions, reviewed the changes, and performed the manual
+verification. The related test counts, browser checks, corrections, and remaining limits are
+recorded in [docs/daily-progress-log.md](daily-progress-log.md) and
+[docs/engineering-journal.md](engineering-journal.md).

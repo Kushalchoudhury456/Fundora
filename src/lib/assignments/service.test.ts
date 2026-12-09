@@ -17,6 +17,8 @@ import {
 } from "@/lib/reviews/assignment-eligibility";
 import {
   ArchivedApplicationAssignmentError,
+  AssignmentNotDismissibleError,
+  AssignmentNotOverdueError,
   AssignmentNotRemovableError,
   AssignmentNotActiveError,
   AssignmentNotFoundError,
@@ -29,12 +31,14 @@ import {
   ReviewerAlreadyReviewedError,
   ReviewerNotEligibleError,
   type AssignmentDueDateTimelineEvent,
+  type AssignmentAlertDismissalData,
   type AssignmentRecord,
   type AssignmentRepository,
   type AssignmentRemovalTimelineEvent,
   type AssignmentTimelineEvent,
   type AssignmentTransaction,
   type AssignmentUser,
+  type OverdueAssignmentAlert,
 } from "./service";
 import {
   BulkAssignmentTooLargeError,
@@ -115,6 +119,8 @@ function createAssignment(
     assignedById?: string;
     removedAt?: string | null;
     completedAt?: string | null;
+    dueDate?: string;
+    dueDateRevision?: number;
     reviewStatus?: ReviewStatus;
   } = {},
 ): FixtureAssignment {
@@ -124,8 +130,8 @@ function createAssignment(
     reviewerId: options.reviewerId ?? reviewerId,
     reviewerName: `Reviewer ${options.reviewerId ?? reviewerId}`,
     assignedById: options.assignedById ?? programOfficerId,
-    dueDate,
-    dueDateRevision: 1,
+    dueDate: options.dueDate ?? dueDate,
+    dueDateRevision: options.dueDateRevision ?? 1,
     assignedAt: "2026-12-01T10:00:00.000Z",
     removedAt: options.removedAt ?? null,
     completedAt: options.completedAt ?? null,
@@ -139,6 +145,15 @@ function createMemoryRepository(options: {
   applications?: StoredApplication[];
   users?: AssignmentUser[];
   assignments?: FixtureAssignment[];
+  overdueAlerts?: OverdueAssignmentAlert[];
+  alertDismissals?: AssignmentAlertDismissalData[];
+  revisionChangeOnApplicationLock?: {
+    applicationId: string;
+    assignmentEpisodeId: string;
+    dueDate: string;
+    dueDateRevision: number;
+  };
+  failAlertDismissal?: boolean;
   conflicts?: string[];
   failAssignmentTimeline?: boolean;
   failDueDateTimeline?: boolean;
@@ -155,6 +170,7 @@ function createMemoryRepository(options: {
     applications: StoredApplication[];
     users: AssignmentUser[];
     assignments: FixtureAssignment[];
+    alertDismissals: AssignmentAlertDismissalData[];
     reviews: Array<{
       applicationId: string;
       reviewerId: string;
@@ -175,6 +191,7 @@ function createMemoryRepository(options: {
       createUser(disabledReviewerId, UserRole.REVIEWER, "2026-12-01T00:00:00Z"),
     ],
     assignments: options.assignments ?? [],
+    alertDismissals: options.alertDismissals ?? [],
     reviews: options.reviews ?? [],
     conflicts: options.conflicts ?? [],
     statusEvents: [],
@@ -184,11 +201,18 @@ function createMemoryRepository(options: {
   };
   const lockOrder: string[] = [];
   const reviewerLocks = new Map<string, Promise<void>>();
+  let simulatedAssignmentAfterApplicationLock: FixtureAssignment | null = null;
   let nextAssignmentId = 1;
   let transactionCount = 0;
   let failAssignmentTimeline = options.failAssignmentTimeline ?? false;
   let failDueDateTimeline = options.failDueDateTimeline ?? false;
   let failRemovalTimeline = options.failRemovalTimeline ?? false;
+  let revisionChangeOnApplicationLock =
+    options.revisionChangeOnApplicationLock;
+  let overdueAlertRequest: {
+    programOfficerId: string;
+    currentUtcDate: string;
+  } | null = null;
   const returnNullOnRemoval = options.returnNullOnRemoval ?? false;
 
   function clone<T>(value: T): T {
@@ -269,6 +293,10 @@ function createMemoryRepository(options: {
         ),
       );
     },
+    async listOverdueAssignmentAlerts(ownerId, currentUtcDate) {
+      overdueAlertRequest = { programOfficerId: ownerId, currentUtcDate };
+      return clone(options.overdueAlerts ?? []);
+    },
     async transaction<T>(
       work: (transaction: AssignmentTransaction) => Promise<T>,
     ): Promise<T> {
@@ -279,16 +307,58 @@ function createMemoryRepository(options: {
         const transaction: AssignmentTransaction = {
           async lockApplication(id) {
             lockOrder.push(`application:${id}`);
+            const revisionChange = revisionChangeOnApplicationLock;
+            if (revisionChange?.applicationId === id) {
+              const assignment = working.assignments.find(
+                (candidate) =>
+                  candidate.id === revisionChange.assignmentEpisodeId,
+              );
+              assert.ok(assignment);
+              assignment.dueDate = revisionChange.dueDate;
+              assignment.dueDateRevision = revisionChange.dueDateRevision;
+              simulatedAssignmentAfterApplicationLock = clone(assignment);
+              revisionChangeOnApplicationLock = undefined;
+            }
           },
           async lockReviewer(id) {
             lockOrder.push(`reviewer:${id}`);
             releases.push(await acquireReviewerLock(id));
             working.assignments = clone(state.assignments);
+            if (simulatedAssignmentAfterApplicationLock) {
+              working.assignments = working.assignments.map((assignment) =>
+                assignment.id ===
+                simulatedAssignmentAfterApplicationLock?.id
+                  ? clone(simulatedAssignmentAfterApplicationLock)
+                  : assignment,
+              );
+            }
             working.conflicts = clone(state.conflicts);
           },
           async findUser(id) {
             const user = working.users.find((candidate) => candidate.id === id);
             return user ? clone(user) : null;
+          },
+          async findOwnedAssignmentForDismissal(
+            assignmentEpisodeId,
+            ownerId,
+          ) {
+            const assignment = working.assignments.find(
+              (candidate) => candidate.id === assignmentEpisodeId,
+            );
+            if (!assignment) {
+              return null;
+            }
+            const app = working.applications.find(
+              (candidate) =>
+                candidate.record.id === assignment.applicationId &&
+                candidate.ownerId === ownerId,
+            );
+            return app
+              ? {
+                  ...clone(assignment),
+                  applicationArchivedAt: app.record.archivedAt,
+                }
+              : null;
           },
           async findOwnedAssignment(appId, assignmentEpisodeId, ownerId) {
             const app = working.applications.find(
@@ -452,6 +522,20 @@ function createMemoryRepository(options: {
             }
             working.removalEvents.push(clone(event));
           },
+          async createAlertDismissal(data) {
+            if (options.failAlertDismissal) {
+              throw new Error("Alert dismissal unavailable.");
+            }
+            const alreadyDismissed = working.alertDismissals.some(
+              (dismissal) =>
+                dismissal.assignmentEpisodeId === data.assignmentEpisodeId &&
+                dismissal.programOfficerId === data.programOfficerId &&
+                dismissal.dismissedRevision === data.dismissedRevision,
+            );
+            if (!alreadyDismissed) {
+              working.alertDismissals.push(clone(data));
+            }
+          },
         };
 
         const result = await work(transaction);
@@ -475,6 +559,9 @@ function createMemoryRepository(options: {
     },
     get transactionCount() {
       return transactionCount;
+    },
+    get overdueAlertRequest() {
+      return clone(overdueAlertRequest);
     },
     setFailAssignmentTimeline(value: boolean) {
       failAssignmentTimeline = value;
@@ -840,6 +927,337 @@ test("lists complete assignment history only for an active owning Program Office
   );
 });
 
+test("lists overdue alerts for an active Program Officer using the UTC calendar date", async () => {
+  const alert: OverdueAssignmentAlert = {
+    assignmentEpisodeId: dueDateAssignmentId,
+    applicationId,
+    organizationName: "Evergreen Foundation",
+    reviewerName: "Reviewer One",
+    dueDate: "2026-12-06",
+    dueDateRevision: 2,
+  };
+  const memory = createMemoryRepository({ overdueAlerts: [alert] });
+  const serviceWithUtcBoundary = createAssignmentService(
+    memory.repository,
+    () => new Date("2026-12-08T00:30:00+05:30"),
+  );
+
+  assert.deepEqual(
+    await serviceWithUtcBoundary.listOverdueAssignmentAlerts(programOfficerId),
+    [alert],
+  );
+  assert.deepEqual(memory.overdueAlertRequest, {
+    programOfficerId,
+    currentUtcDate: "2026-12-07",
+  });
+});
+
+test("overdue alerts require an active Program Officer", async () => {
+  const memory = createMemoryRepository({
+    users: [
+      createUser(programOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(otherProgramOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(reviewerId, UserRole.REVIEWER),
+      createUser(
+        "00000000-0000-4000-8000-000000000022",
+        UserRole.PROGRAM_OFFICER,
+        "2026-12-01T00:00:00Z",
+      ),
+    ],
+  });
+  const assignmentService = service(memory.repository);
+
+  await assert.rejects(
+    assignmentService.listOverdueAssignmentAlerts("not-a-uuid"),
+  );
+  await assert.rejects(
+    assignmentService.listOverdueAssignmentAlerts(reviewerId),
+    ProgramOfficerRequiredError,
+  );
+  await assert.rejects(
+    assignmentService.listOverdueAssignmentAlerts(
+      "00000000-0000-4000-8000-000000000022",
+    ),
+    ProgramOfficerRequiredError,
+  );
+  assert.equal(memory.overdueAlertRequest, null);
+});
+
+test("dismisses an overdue alert once for the owning Program Officer", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+    dueDate: "2026-12-06",
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+  const assignmentService = service(memory.repository);
+  const dismissal = {
+    assignmentEpisodeId: dueDateAssignmentId,
+    programOfficerId,
+    dismissedRevision: 1,
+  };
+
+  await assignmentService.dismissOverdueAssignmentAlert(
+    programOfficerId,
+    dueDateAssignmentId,
+  );
+  await assignmentService.dismissOverdueAssignmentAlert(
+    programOfficerId,
+    dueDateAssignmentId,
+  );
+
+  assert.deepEqual(memory.state.alertDismissals, [dismissal]);
+  assert.deepEqual(memory.lockOrder, [
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+  ]);
+});
+
+test("rejects dismissal of an overdue archived assignment without writing a dismissal", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+    dueDate: "2026-12-06",
+  });
+  const memory = createMemoryRepository({
+    applications: [
+      createApplication({
+        id: applicationId,
+        archivedAt: "2026-12-06T00:00:00.000Z",
+      }),
+    ],
+    assignments: [assignment],
+  });
+
+  await assert.rejects(
+    service(memory.repository).dismissOverdueAssignmentAlert(
+      programOfficerId,
+      dueDateAssignmentId,
+    ),
+    AssignmentNotDismissibleError,
+  );
+
+  assert.deepEqual(memory.state.alertDismissals, []);
+});
+
+test("alert dismissal validates IDs and requires an active Program Officer", async () => {
+  const disabledProgramOfficerId = "00000000-0000-4000-8000-000000000022";
+  const memory = createMemoryRepository({
+    users: [
+      createUser(programOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(otherProgramOfficerId, UserRole.PROGRAM_OFFICER),
+      createUser(reviewerId, UserRole.REVIEWER),
+      createUser(
+        disabledProgramOfficerId,
+        UserRole.PROGRAM_OFFICER,
+        "2026-12-01T00:00:00Z",
+      ),
+    ],
+  });
+  const assignmentService = service(memory.repository);
+
+  assert.throws(() =>
+    assignmentService.dismissOverdueAssignmentAlert(
+      "not-a-uuid",
+      dueDateAssignmentId,
+    ),
+  );
+  assert.throws(() =>
+    assignmentService.dismissOverdueAssignmentAlert(
+      programOfficerId,
+      "not-a-uuid",
+    ),
+  );
+  await assert.rejects(
+    assignmentService.dismissOverdueAssignmentAlert(
+      reviewerId,
+      dueDateAssignmentId,
+    ),
+    ProgramOfficerRequiredError,
+  );
+  await assert.rejects(
+    assignmentService.dismissOverdueAssignmentAlert(
+      disabledProgramOfficerId,
+      dueDateAssignmentId,
+    ),
+    ProgramOfficerRequiredError,
+  );
+  assert.deepEqual(memory.state.alertDismissals, []);
+});
+
+test("alert dismissal hides missing and other-officer assignments", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+    dueDate: "2026-12-06",
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+  const assignmentService = service(memory.repository);
+
+  await assert.rejects(
+    assignmentService.dismissOverdueAssignmentAlert(
+      programOfficerId,
+      "00000000-0000-4000-8000-000000000099",
+    ),
+    AssignmentNotFoundError,
+  );
+  await assert.rejects(
+    assignmentService.dismissOverdueAssignmentAlert(
+      otherProgramOfficerId,
+      dueDateAssignmentId,
+    ),
+    AssignmentNotFoundError,
+  );
+  assert.deepEqual(memory.state.alertDismissals, []);
+});
+
+test("alert dismissal rejects inactive and not-yet-overdue assignments", async () => {
+  const cases: Array<{
+    application?: StoredApplication;
+    assignment: FixtureAssignment;
+    error: new (...args: never[]) => Error;
+  }> = [
+    {
+      assignment: createAssignment({
+        id: "00000000-0000-4000-8000-000000000034",
+        applicationId,
+        dueDate: "2026-12-06",
+        removedAt: "2026-12-06T00:00:00.000Z",
+      }),
+      error: AssignmentNotDismissibleError,
+    },
+    {
+      assignment: createAssignment({
+        id: "00000000-0000-4000-8000-000000000035",
+        applicationId,
+        dueDate: "2026-12-06",
+        completedAt: "2026-12-06T00:00:00.000Z",
+      }),
+      error: AssignmentNotDismissibleError,
+    },
+    {
+      assignment: createAssignment({
+        id: "00000000-0000-4000-8000-000000000036",
+        applicationId,
+        dueDate: "2026-12-07",
+      }),
+      error: AssignmentNotOverdueError,
+    },
+    {
+      assignment: createAssignment({
+        id: "00000000-0000-4000-8000-000000000037",
+        applicationId,
+        dueDate: "2026-12-08",
+      }),
+      error: AssignmentNotOverdueError,
+    },
+  ];
+
+  for (const testCase of cases) {
+    const memory = createMemoryRepository({
+      applications: testCase.application ? [testCase.application] : undefined,
+      assignments: [testCase.assignment],
+    });
+
+    await assert.rejects(
+      service(memory.repository).dismissOverdueAssignmentAlert(
+        programOfficerId,
+        testCase.assignment.id,
+      ),
+      testCase.error,
+    );
+    assert.deepEqual(memory.state.alertDismissals, []);
+  }
+});
+
+test("alert dismissal applies the UTC calendar date at the overdue boundary", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+    dueDate: "2026-12-07",
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+  const serviceWithUtcBoundary = createAssignmentService(
+    memory.repository,
+    () => new Date("2026-12-08T00:30:00+05:30"),
+  );
+
+  await assert.rejects(
+    serviceWithUtcBoundary.dismissOverdueAssignmentAlert(
+      programOfficerId,
+      dueDateAssignmentId,
+    ),
+    AssignmentNotOverdueError,
+  );
+  assert.deepEqual(memory.state.alertDismissals, []);
+});
+
+test("alert dismissal records the revision re-read after locking the application", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+    dueDate: "2026-12-05",
+    dueDateRevision: 1,
+  });
+  const memory = createMemoryRepository({
+    assignments: [assignment],
+    alertDismissals: [
+      {
+        assignmentEpisodeId: dueDateAssignmentId,
+        programOfficerId,
+        dismissedRevision: 1,
+      },
+    ],
+    revisionChangeOnApplicationLock: {
+      applicationId,
+      assignmentEpisodeId: dueDateAssignmentId,
+      dueDate: "2026-12-06",
+      dueDateRevision: 2,
+    },
+  });
+
+  await service(memory.repository).dismissOverdueAssignmentAlert(
+    programOfficerId,
+    dueDateAssignmentId,
+  );
+
+  assert.deepEqual(memory.state.alertDismissals, [
+    {
+      assignmentEpisodeId: dueDateAssignmentId,
+      programOfficerId,
+      dismissedRevision: 1,
+    },
+    {
+      assignmentEpisodeId: dueDateAssignmentId,
+      programOfficerId,
+      dismissedRevision: 2,
+    },
+  ]);
+});
+
+test("alert dismissal rolls back when the dismissal write fails", async () => {
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+    dueDate: "2026-12-06",
+  });
+  const memory = createMemoryRepository({
+    assignments: [assignment],
+    failAlertDismissal: true,
+  });
+
+  await assert.rejects(
+    service(memory.repository).dismissOverdueAssignmentAlert(
+      programOfficerId,
+      dueDateAssignmentId,
+    ),
+    /Alert dismissal unavailable/,
+  );
+  assert.deepEqual(memory.state.alertDismissals, []);
+});
+
 const reviewerOptionIds = [
   "00000000-0000-4000-8000-0000000000a1",
   "00000000-0000-4000-8000-0000000000a2",
@@ -980,6 +1398,49 @@ test("updates due dates with revisions, append-only events, and application-firs
   assert.deepEqual(memory.lockOrder, [
     `application:${applicationId}`,
     `reviewer:${reviewerId}`,
+    `application:${applicationId}`,
+    `reviewer:${reviewerId}`,
+  ]);
+});
+
+test("allows an active assignment due date to change to a past date", async () => {
+  const previousDueDate = "2026-12-12";
+  const pastDueDate = "2026-12-08";
+  const assignment = createAssignment({
+    id: dueDateAssignmentId,
+    applicationId,
+    dueDate: previousDueDate,
+    dueDateRevision: 2,
+  });
+  const memory = createMemoryRepository({ assignments: [assignment] });
+  const assignmentService = createAssignmentService(
+    memory.repository,
+    () => new Date("2026-12-10T12:00:00.000Z"),
+  );
+
+  const updated = await assignmentService.updateAssignmentDueDate(
+    programOfficerId,
+    applicationId,
+    assignment.id,
+    { dueDate: pastDueDate },
+  );
+
+  assert.equal(updated.dueDate, pastDueDate);
+  assert.equal(updated.dueDateRevision, 3);
+  assert.deepEqual(memory.state.dueDateEvents, [
+    {
+      applicationId,
+      actorId: programOfficerId,
+      assignmentEpisodeId: assignment.id,
+      eventType: TimelineEventType.DUE_DATE_CHANGED,
+      payload: {
+        previousDueDate,
+        newDueDate: pastDueDate,
+        dueDateRevision: 3,
+      },
+    },
+  ]);
+  assert.deepEqual(memory.lockOrder, [
     `application:${applicationId}`,
     `reviewer:${reviewerId}`,
   ]);

@@ -16,7 +16,7 @@ Git, and GitHub.
 | December 6, 2026 / Day 2 | System architecture; database schema and relationships; migrations and constraints; database seed and demo data. | Git history records project/setup and architecture work, schema and integrity work, and deterministic seed work dated December 6. This confirms those repository changes, but does not independently verify every planned activity or when migrations were applied. | No additional Day 2 outcome is asserted beyond the cited repository evidence. | Commits include `5d308b4` (initial project and architecture), `00f6738` (development environment), `2e2fa63` and `a2a9b34` (schema and database safeguards), and `ed79d19` (seed data). | Repository evidence recorded; no unsupported per-task completion claims. |
 | December 7, 2026 / Day 3 | R1 Authentication and RBAC; shared dashboard shell; R2 grant application management; R3 reviews and COI; R4 strict application status lifecycle; R5 reviewer assignments. | R1–R4 are implemented, tested, committed, and pushed. R5 Step 1 standardized review mutations to lock the application row before the reviewer row; it is implemented, validated, committed, and pushed. R5 Step 2 assignment creation/listing and capacity enforcement are committed and pushed. I committed R5 Step 3 backend due-date updates, revision increments, append-only `DUE_DATE_CHANGED` events, and the additive migration locally as `5fc5261`; it has not been pushed, and I have not applied the migration to Neon. I committed R5 Step 4 backend removal service/repository locally as `e311402`; it has not been pushed, and no removal migration was needed. R5 Step 5 Program Officer assignment APIs and handler tests are committed locally as `d6ad908`; they have not been pushed. For Step 6, I added assignment history and management controls to the Program Officer application detail page, with active reviewer choices and advisory capacity counts loaded server-side. The existing assignment APIs remain the mutation path. Reviewer due dates were already displayed in reviewer list and detail views. | As of the end of this earlier verification stage, R5 remained incomplete: the migration and live due-date/removal-concurrency verification were outstanding. The migration and due-date verification were subsequently completed on December 8, 2026, and live removal-concurrency verification was completed later that day (see the December 8 row). R6–R10 remain planned. | Git commits: R1 `5bffc2e`; dashboard shell `633a4b8`; R2 `0ed1fef`; R3 `d83557d`; R4 `b39a4b6`; R5 Step 1 `375fd1b`; Step 2 `34781ca` (verified as `master` and `origin/master`); Steps 3–5 `5fc5261`, `e311402`, and `d6ad908` are local commits not pushed. Step 1 validation: `npm test` reported 90 passed, 0 failed, 6 skipped; the opt-in Neon review integration run passed 3 tests; `npx tsc --noEmit`, targeted ESLint, and `npm run build` passed. Step 2 validation: `npm test` reported 111 passed, 0 failed, 0 skipped; the opt-in Neon assignment rollback integration test passed 1 test; `npx tsc --noEmit` and targeted ESLint passed. Step 3 historical verification: `npm test` reported 120 total, 119 passed, 0 failed, and 1 skipped; the skipped due-date rollback probe requires the pending migration. I independently ran `npx tsc --noEmit`, `npm run lint`, and `npm run build`; all completed successfully. Earlier Copilot-reported Step 3 checks: focused assignment tests reported 21 passed, 0 failed; opt-in Neon tests reported 2 passed, 1 skipped because the migration is pending; Prisma validation and `git diff --check` were reported as passed. Step 4 verification: focused assignment service tests passed 24, 0 failed; `npm test` reported 128 total, 127 passed, 0 failed, and 1 skipped. The Neon assignment-removal and timeline rollback integration test passed; the sole skipped test was the Neon due-date revision/timeline rollback probe because the `DUE_DATE_CHANGED` migration has not yet been applied. TypeScript, ESLint, and production build passed. Step 5 historical verification: focused assignment service and handler tests passed 33, 0 failed; `npm test` reported 137 total, 136 passed, 0 failed, and 1 skipped. The only skipped test was the Neon due-date revision/timeline rollback probe, pending application of `DUE_DATE_CHANGED`. TypeScript, ESLint, and production build passed. Step 6: focused UI tests passed 9, 0 failed; `npm test` reported 146 total, 136 passed, 0 failed, and 10 skipped. The skipped tests are opt-in Neon integration probes. `npx tsc --noEmit`, `npm run lint`, and `npm run build` passed. I did not perform browser testing or live Neon verification, and I have not applied the migration to Neon. | In progress: R1–R4 complete; R5 partially implemented and incomplete. |
 | December 8, 2026 / Day 4 | Complete the remaining mandatory requirements only: R6 server-side search, filtering, sorting, and pagination; R7 bulk reviewer assignment and CSV export; R8 dashboard analytics; R9 append-only timeline and comments; R10 overdue alerts. | R6 is complete and verified (see the R6 snapshot row): Program Officer list sorting (allowlisted, deterministic `id` tie-break) and the Reviewer active assignment list (search, funding-round and status filters, sorting, pagination with totals, session-derived reviewer identity, COI and eligibility rules retained). I manually verified reviewer search, filters, combined filters, organization sorting and descending order in the browser, and both PostgreSQL integration tests (Program Officer sorting; Reviewer assignment list) passed, 1 passed, 0 failed, 0 skipped each. R7–R10 not started. On R5, the development Neon branch had all migrations, including `DUE_DATE_CHANGED`, applied, and all four assignment Neon integration tests passed. During browser verification, the due-date `PATCH` returned HTTP 500. I added diagnostic-only server-side logging to the assignment handlers (no business-logic, route, schema, migration, or frontend changes) with focused handler tests. The cause was environment-related: the new PowerShell session had empty `DATABASE_URL` and `DIRECT_URL` values. I restored both by setting them to the development Neon branch connection string in that PowerShell session; I did not modify `.env`. Browser verification then succeeded: I updated Ethan Chen's assignment due date from December 15 to December 16, 2026, and after refreshing the page the new date persisted and the due-date revision increased from 1 to 2. The latest full regression run reported 150 tests passed, 0 failed, 0 skipped, including all four assignment Neon integration tests. `npx tsc --noEmit`, `npm run lint`, and `npm run build` all passed after the diagnostic changes. | R7–R10 remain pending. For R5, the diagnostic commit `54af042` is pushed, and all five R5 commits are on `origin/master`; local `master` and `origin/master` were synchronized with a clean working tree immediately after that push. Live removal-concurrency verification had no recorded evidence at the earlier stages; I completed it later on December 8 (see the latest verified results). I implemented an opt-in PostgreSQL concurrency test for assignment removal (`npm run test:concurrency`, requires `FUNDORA_DATABASE_INTEGRATION=1`, `FUNDORA_DATABASE_CONCURRENCY=1` and a host guard for the disposable Neon branch). I then ran it on December 8, 2026 against the disposable Neon branch `fundora-r5-concurrency-test` (parent `development`) and it passed. The test and its `test:concurrency` package script were committed and pushed in `2bb6b50` (`test(r5): verify concurrent assignment removal`). The separate manual DELETE request-body fix, its tests and its documentation were later committed and pushed in `d4196b7`. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch needed to be deleted afterwards. The test run itself and the branch deletion are separate events: the test passed on the disposable branch, and I subsequently deleted the branch on December 8, 2026. I checked the Neon console and only the `production` and `development` branches remained. Before that run, the only checks were `npx tsc --noEmit`, targeted ESLint, and a run without the flags that skipped it. The supplied Day 4 target list does not specify a date for the remaining R5 work, which is still a carry-forward item. | Latest verified results (Dec 8): the earlier full run of `npm test` reported 150 passed, 0 failed, 0 skipped (that result predates the concurrency test; it is not a result for the current file set). After I added the opt-in concurrency test, I ran `npm run test:concurrency` without the opt-in flags as a discovery check only: the test was discovered and skipped, and no database was contacted. Four assignment Neon integration tests passed in the earlier run; `npx tsc --noEmit`, `npm run lint`, and `npm run build` passed; browser due-date update persisted with revision 1 to 2. Real concurrency test (Dec 8, run separately on the disposable branch `fundora-r5-concurrency-test`): `Neon concurrent-removal-race: one removal wins across separate backends` reported 1 test, 1 passed, 0 failed, 0 skipped, about 10.96 s total (test about 10.41 s). Its assertions passed: separate PostgreSQL backends for transactions A and B and the observer; PostgreSQL lock observation showed B blocked by A on the application-row lock; A's removal succeeded; B rejected with `AssignmentNotRemovableError`; the episode remained in history with `removedAt` set and `completedAt` null; exactly one `REVIEWER_REMOVED` event existed for the episode with the expected actor, application and reason. I did not record any other test results from that run. The diagnostic change is committed as `54af042` and pushed; the concurrency test and its package script are committed and pushed in `2bb6b50`, and the manual DELETE request-body fix is committed and pushed in `d4196b7`. Latest R6 verification (Dec 8): the Program Officer sorting and Reviewer assignment-list PostgreSQL integration tests each passed (1 passed, 0 failed, 0 skipped); the latest full `npm test` reported 171 total, 170 passed, 0 failed, 1 skipped (the opt-in concurrent-removal race test); `npx tsc --noEmit`, `npm run lint` and `npm run build` passed. | Complete: R1–R6 complete and verified; R5 temporary branch `fundora-r5-concurrency-test` deleted (verified in the Neon console); R7–R10 pending. |
-| December 9, 2026 / Day 5 | Production deployment; environment configuration and deployment verification; full regression testing and bug fixes; screenshots and evidence; final report and documentation; final submission. | Not started as of this log. | Deployment, verification, screenshots/evidence, final report, and submission remain pending. | No Day 5 implementation or verification evidence yet. | Planned. |
+| December 9, 2026 / Day 5 | Production deployment; environment configuration and deployment verification; full regression testing and bug fixes; screenshots and evidence; final report and documentation; final submission. | R1–R10 mandatory goals are implemented and have been manually browser-verified. R6 includes overdue-review and self-only owning-Program-Officer filters, verified in the browser. R10 implementation and revised DEC-002 archive/restore behavior are complete and manually browser-verified. Overdue-alert dismissal persistence, new due-date revision eligibility, and preservation of assignment and completed-review history were confirmed. | Deployment and final submission remain outstanding. | R6 browser results and the DEC-002 revision are recorded below. | R1–R10 browser verification complete; R6 filters and R10 revised policy verified. |
 
 ## Requirement status snapshot
 
@@ -32,7 +32,7 @@ Git, and GitHub.
 | R7 Bulk assignment and CSV export | Complete | Bulk assignment and completed-review CSV export are implemented and verified. Final evidence is recorded below. |
 | R8 Dashboard analytics | Implemented; live database, dashboard display, and tested Reviewer direct-access restriction verified | I implemented the owner-scoped analytics backend and dashboard. The corrected dedicated development Neon integration test passed (1 passed, 0 failed, 0 skipped), including actual queries, cross-owner isolation, rollback, and fixture-cleanup verification. Screenshots reviewed the four KPIs, status and funding-round breakdowns, and eight weekly decision buckets. In an authenticated Reviewer session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This verifies that tested access restriction, not every possible role or authorization scenario. |
 | R9 Append-only timeline and comments | Implemented and verified | **Current state (Dec 9):** The implementation is integrated into both detail pages, with encrypted cursors, owner/reviewer access checks, COI eligibility, append-only comments, and keyset pagination. Five focused test suites reported 39 passed, 0 failed, 0 skipped. The full database-independent regression reported 342 total, 321 passed, 0 failed, and 21 skipped. Real PostgreSQL pagination verification on a disposable Neon branch passed 13 checks. The PostgreSQL append-only integration test passed (1 passed, 0 failed, 0 skipped). Browser verification included the Load Older action, plus the Program Officer and Reviewer scenarios recorded below. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` passed. The disposable Neon branch was deleted and the normal development environment restored. Not every authorization scenario or TRUNCATE behavior was tested. |
-| R10 Overdue alerts | Not started | Planned for Day 4. |
+| R10 Overdue alerts | Complete — implemented and manually browser-verified | Backend retrieval, transactional revision-specific dismissal, GET/POST APIs, Program Officer navigation badge, and alert page/dismissal UI are implemented. Under the revised DEC-002 policy, archived applications are excluded from overdue alerts; restoration makes an undismissed revision eligible again, while dismissal persists for the same revision. A new overdue due-date revision can become eligible. Assignment and completed-review history remained intact. |
 
 After R1–R10 are implemented and verified, I will assess remaining time separately. No additional
 requirements are scheduled or included in this plan.
@@ -299,5 +299,275 @@ existing timeline events and comments after refresh. I later verified real Postg
 on a disposable Neon branch with 13 passing checks, and browser verification included the Load
 Older action. The disposable Neon branch was deleted and the normal development environment was
 restored. R9 implementation and verification are complete; DEC-010 was explicitly approved and
-accepted on December 9, 2026. I do not claim that all authorization scenarios were tested. R10
-has not started.
+accepted on December 9, 2026. I do not claim that all authorization scenarios were tested. At this R9 verification checkpoint, R10 had not started.
+
+## R10 backend and API progress — December 9, 2026
+
+I completed R10 Steps 1–3 without changing the schema or migrations. Step 1 adds owner-scoped
+overdue-alert retrieval for active assignments on non-archived applications, using the UTC
+date-only overdue boundary and suppressing alerts only for a dismissal matching the current
+due-date revision. Step 2 adds transactional, per-Program-Officer dismissal of the current
+revision. It follows the existing application-then-reviewer lock order, re-reads assignment state
+after locking, and safely treats repeated dismissal of the same revision as a no-op. Step 3 adds
+`GET /api/program-officer/overdue-alerts` and
+`POST /api/program-officer/overdue-alerts/[assignmentEpisodeId]/dismiss` with the existing
+authentication, same-origin, private `no-store`, validation, safe error-mapping, and diagnostic
+logging conventions.
+
+Verification is limited to the following recorded results:
+
+- Step 1 focused assignment service tests: 44 passed, 0 failed, 0 skipped. The guarded Neon
+  overdue-alert integration test passed: 1 passed, 0 failed, 0 skipped. TypeScript, targeted
+  ESLint, and `git diff --check` passed.
+- Step 2 focused assignment service and integration test run: 63 total, 51 passed, 0 failed,
+  12 skipped. The skips were opt-in Neon integration tests. TypeScript, targeted ESLint, and
+  `git diff --check` passed. Service tests cover eligibility, idempotency, rollback, and a
+  simulated revision change before the application lock.
+- Step 3 focused assignment handler tests: 19 passed, 0 failed, 0 skipped. TypeScript, targeted
+  ESLint, and `git diff --check` passed.
+
+The opt-in PostgreSQL dismissal integration tests were skipped, and no live database concurrency
+test was run. The simulated service test does not establish real PostgreSQL locking behavior.
+This backend/API checkpoint did not include frontend or browser verification. R10 remains in
+progress; Step 4 frontend work and its verification are recorded below.
+
+## R10 frontend progress — December 9, 2026
+
+I completed Step 4's Program Officer frontend integration without changing assignment business
+logic, backend services or handlers, API routes, schema, or migrations. I added an explicit
+Overdue alerts navigation destination and a shared count badge rendered in both mobile and desktop
+navigation. The alert page fetches the existing GET endpoint with `cache: "no-store"`, validates
+and projects only the expected alert fields, and displays organization, reviewer, due date, and
+revision. Due dates are rendered as UTC date-only values. Dismissal uses the existing POST
+endpoint, prevents duplicate submissions, and refreshes the shared alert list and badge from GET.
+Failed dismissals leave the alert visible and display safe feedback.
+
+The shared alert state refreshes on page entry, window focus, and return to visible state. A
+successful assignment create, due-date update, or removal also requests a refresh. The browser
+does not calculate overdue status; a revised revision appears only when the backend returns it as
+eligible.
+
+Verification performed for Step 4:
+
+- Focused navigation, alert UI, and assignment-manager regression tests: 22 passed, 0 failed,
+  0 skipped. The new frontend tests cover desktop/mobile badge rendering, loading/empty/error and
+  retry states, malformed responses, safe field projection, UTC date-only display, successful and
+  failed dismissal, duplicate submission prevention, follow-up list/badge data, and focus,
+  visibility, and assignment-change refresh events.
+- `npx tsc --noEmit` passed.
+- Targeted ESLint on changed frontend files passed.
+- `npm run build` passed and included `/program-officer/overdue-alerts` in the App Router output.
+  During page-data collection, the build also emitted an `[assignments] Unexpected error`
+  diagnostic for `listOverdueAssignmentAlerts`; the build completed successfully, and I did not
+  change or investigate backend behavior in this frontend step.
+- `git diff --check` passed.
+
+I did not perform browser verification or run PostgreSQL integration tests for Step 4. Live
+PostgreSQL dismissal concurrency remains unverified because the opt-in dismissal integration tests
+were skipped in the earlier backend verification. R10 is not complete; the outstanding R10
+verification is live PostgreSQL dismissal concurrency, with browser verification also remaining
+unperformed for this frontend step.
+
+## R10 archived-application policy correction
+
+I aligned overdue alerts and dismissal with DEC-002: eligible overdue assignments on archived
+applications remain visible to their owning Program Officer, are labelled Archived, and can be
+dismissed by that owner. Ownership, active-assignment, overdue-date, and revision-specific
+dismissal checks remain enforced. The UI continues to exclude assignments that are not returned
+as eligible by the server.
+
+Verification performed:
+
+- With `FUNDORA_DATABASE_INTEGRATION=0`, the focused assignment, alert UI, and navigation test
+  run reported 96 tests total: 84 passed, 0 failed, and 12 skipped. The skips are opt-in Neon
+  integration tests.
+- `npx tsc --noEmit` passed.
+- Targeted ESLint on the changed assignment and alert UI files passed.
+- `git diff --check` passed; Git reported line-ending conversion warnings only.
+
+The Neon integration expectations were updated but not run. At this validation checkpoint, I had
+not yet performed browser verification; the subsequent manual browser verification is recorded
+below. Live PostgreSQL integration verification remains pending.
+
+## R10 manual browser verification — December 9, 2026
+
+I manually verified the archived-assignment alert flow in the browser through the Program Officer
+interface. I archived Urban Roots Community Garden, confirmed its overdue reviewer assignment
+remained visible on the Overdue alerts page, and dismissed the alert. After refreshing the page,
+the alert remained dismissed and the overdue count had changed from 1 to 0. The application
+remained archived.
+
+I also manually verified the normal, non-archived overdue-alert dismissal flow in the Program
+Officer interface. These were manual browser checks performed by me as the developer, not
+automated tests.
+At that checkpoint, Neon database integration testing remained pending; the subsequent
+integration-test results are recorded below.
+
+## R10 Neon integration verification checkpoint — December 9, 2026
+
+Both targeted Neon PostgreSQL integration tests passed: 2 passed, 0 failed, 0 skipped. They
+verified overdue-alert ownership, assignment lifecycle eligibility, the UTC overdue boundary,
+revision-aware dismissal, owner-scoped dismissal, and idempotency. Both tests used intentional
+transaction rollback; no fixture changes were committed to the database.
+
+I corrected the integration-test expectation to use the archived assignment episode ID and
+include `isArchived` in the expected alert shape. I also removed the temporary database
+diagnostic instrumentation from `src/lib/prisma.ts` and `src/lib/auth/session.ts`; both files
+now match HEAD.
+
+R10 remains in progress. These tests do not verify concurrent-dismissal behavior, which remains
+pending.
+
+## R10 concurrent-dismissal test implementation — December 9, 2026
+
+I added an opt-in Neon integration test for two concurrent overdue-alert dismissals using
+independent Prisma clients and the production assignment service and repository. It pauses the
+first request while it holds the application-row lock, verifies through PostgreSQL lock
+observation that the second request is blocked by it, then asserts both requests succeed and
+exactly one dismissal exists for the assignment, Program Officer, and due-date revision. The
+test requires both integration and concurrency flags and checks that both database URLs target
+the dedicated `fundora-r10-concurrency-test` branch. I added a focused `npm run
+test:r10-concurrency` script without changing the existing R5 concurrency script.
+
+Fixture setup and the concurrent service transactions commit on the disposable branch; they
+cannot use the outer-transaction rollback pattern because the independent clients must see the
+fixture. The test does not delete assignment history. Its `finally` releases the lock gate,
+settles pending requests with timeouts, and disconnects all clients. The branch must be manually
+deleted after verification, as requested. I did not run the test, connect to Neon, or change
+database records. `npx tsc --noEmit` passed. Live verification and branch deletion remain
+pending; R10 is not complete.
+
+## R10 concurrent-dismissal Neon verification — December 9, 2026
+
+I ran the dedicated concurrent-dismissal integration test against the disposable Neon branch
+`fundora-r10-concurrency-test` (parent `development`). It used two independent Prisma clients and
+separate transactions for the simultaneous requests. PostgreSQL lock observation confirmed that
+the second request was waiting on the first transaction before the test allowed the first to
+proceed. Both dismissal requests succeeded, and the database contained exactly one dismissal
+record for the assignment, Program Officer, and due-date revision.
+
+The test result was 1 test, 1 passed, 0 failed, 0 skipped, approximately 8.24 seconds, exit code
+0. I manually deleted the disposable branch after successful verification. The type check
+`npx tsc --noEmit --incremental false` passed. `git diff --check` reported no whitespace errors;
+only existing CRLF/LF warnings appeared.
+
+This verifies concurrent dismissal idempotency on the disposable branch. R10 remains in progress
+pending a complete requirement review.
+
+## R10 past due-date revision support — December 9, 2026
+
+I separated due-date validation for creating assignments from validation for updating an existing
+active assignment. Creation and bulk assignment still require a future date; an active assignment
+can now be updated to any valid calendar date, including a past date. The edit form no longer
+enforces a future-date minimum, while date parsing, authorization, ownership and active-assignment
+checks, locking, revision increments, and timeline protections remain in place.
+
+The focused assignment and component tests passed: 101 passed, 0 failed, 0 skipped, exit code 0.
+They cover accepting a past date for an existing active assignment, rejecting invalid dates,
+retaining future-only creation validation, preserving due-date revision and timeline behavior,
+and omitting the future-date minimum only from the edit form. `npx tsc --noEmit` and targeted
+ESLint also passed. Neon integration was explicitly disabled, and no database was accessed.
+
+This enables the R10 acceptance workflow of dismissing an alert and moving its assignment due
+date into the past, but I have not recorded an end-to-end browser verification of the alert
+reappearing. R10 remains in progress pending that verification and the complete requirement
+review.
+
+## R10 manual due-date revision acceptance verification — December 9, 2026
+
+As Luis Rivera, Program Officer, I opened the Overdue Alerts page and tested the Fresh Start
+Family Center demo assignment for reviewer Amina Patel. I changed its original due date,
+December 13, 2026, to December 8, 2026, and confirmed that it appeared in Overdue Alerts. I
+dismissed the alert and refreshed the page; it stayed dismissed. I then changed the due date to
+another past date, December 7, 2026, and confirmed that the alert reappeared. Finally, I restored
+the original December 13, 2026 due date and confirmed after refreshing that the alert disappeared.
+When the alert reappeared, I also verified that the Alerts navigation badge incremented correctly.
+The demo record's original due date was restored after the test.
+
+This manual acceptance flow confirmed that dismissing an overdue alert does not hide it after a
+due-date revision: a newly overdue date can produce a visible alert again, while restoring the
+future due date removes it from the overdue list. This verifies this specific R10 user journey,
+not every R10 requirement. R10 remains in progress pending the complete requirement review;
+deployment and full-regression work are not claimed here.
+
+## R6 application-list filters — December 9, 2026
+
+I added database-side filtering for applications with an overdue, active reviewer assignment and
+for an owning Program Officer. The overdue predicate requires `removedAt IS NULL`,
+`completedAt IS NULL`, and a due date before the current UTC calendar date; it is applied before
+pagination and the matching total count. Active/archived filtering remains separate, so archived
+assignments can be found in the archived view without changing the revised R10 alert policy.
+The owner filter is constrained to the authenticated Program Officer's existing application
+scope; a request for another officer is intersected with that scope and returns no records.
+
+Verification: `$env:FUNDORA_DATABASE_INTEGRATION = '0'; $env:FUNDORA_DATABASE_CONCURRENCY = '0'; npm test`
+reported 379 tests, 355 passed, 0 failed, and 24 skipped. I did not contact a database.
+`npx tsc --noEmit` and targeted ESLint on changed files passed. `git diff --check` reported no
+whitespace errors; Git emitted existing CRLF/LF conversion warnings. I did not perform browser
+verification. The README does not define whether an owner filter should span Program Officers;
+the implementation preserves the current owner-only access rule.
+
+## R10 disposable Neon integration verification — December 9, 2026
+
+I updated the integration-test guard to retain its exact original-development-host restriction
+and to allow the exact disposable R10 endpoint only when both the R10 probe opts in and
+`FUNDORA_ALLOW_DISPOSABLE_NEON_TESTS=1` is set. Before either disposable probe opens its fixture
+transaction, the Prisma singleton verifies the configured endpoint and queries the connected
+database name and current user. The guard test passed for the original host, the flag-gated
+disposable host, mixed hosts, and an unknown host.
+
+I ran only the two current DEC-002 Neon integration tests against the disposable endpoint:
+`Neon overdue alerts enforce ownership, lifecycle, UTC boundary, and revision dismissals
+(rolled back)` and `Neon alert dismissal is owner-scoped, current-revision aware, and idempotent
+(rolled back)`. Both passed: 2 passed, 0 failed, 0 skipped. The Prisma runtime check returned the
+expected host, `neondb`, and `neondb_owner`. Fixture-scoped counts for users, rounds, applications,
+assignments, dismissals, timeline events, and reviews were all zero before and after the probes,
+confirming that no test records remained.
+
+After the guard change, the relevant database-free assignment, handler, and alert UI tests passed
+83/83; the focused guard test passed 1/1; `npx tsc --noEmit` and targeted ESLint passed. I did not
+run migrations, seeds, the full integration suite, or tests against the original development
+database. No records, deployment settings, or Git history were changed.
+
+## DEC-002 policy revision and R6 browser verification — December 9, 2026
+
+I revised DEC-002's overdue-alert policy while preserving the original decision and its history.
+Archiving does not cancel or delete assignments, assignment episodes, reviews, due-date revisions,
+or dismissal records. Overdue alerts are generated only for assignments on non-archived
+applications; dismissal requests for archived applications are rejected. Restoring an overdue
+assignment makes it eligible again unless the same Program Officer has dismissed that exact
+due-date revision. A new due-date revision can become eligible while the prior dismissal record
+remains intact. The reviewer-capacity policy was not changed.
+
+I manually verified the R6 Program Officer application-list filters in the browser as Luis Rivera.
+The owner selector offered only Luis; selecting Luis returned 11 applications. A direct request
+using seeded Program Officer Maya Chen's valid ID returned zero applications. The overdue filter
+returned three applications: Open Door Youth Services, Community Solar Works, and Safe Streets for
+All. Their detail pages showed active, incomplete assignments due before the current UTC date.
+Combining overdue, Luis, Community Solar search, Q4 Education, Under review, and organization
+ascending returned one application without a validation error. With page size 1, all three
+overdue results remained counted across three pages in alphabetical order.
+
+The browser check exposed that the filter form submits an empty `fundingRoundId` for “All funding
+rounds”; the query parser incorrectly rejected the entire filter set. I changed the parser to
+treat an empty optional funding-round value as omitted and added a regression test. After that
+fix, the combined-filter and pagination checks worked as described. No application records were
+changed.
+
+## Final validation — December 9, 2026
+
+I ran the database-free full test suite with
+`FUNDORA_DATABASE_INTEGRATION=0` and `FUNDORA_DATABASE_CONCURRENCY=0`: 381 tests total, 357
+passed, 0 failed, and 24 skipped. I also ran `npx tsc --noEmit`, targeted ESLint on changed
+TypeScript files, `git diff --check`, and `npm run build`; all passed. Git emitted CRLF/LF
+conversion warnings during diff checking, but no whitespace errors were reported. The targeted
+Neon integration and concurrent-dismissal results are recorded in the earlier R10 entries; this
+full test run did not contact a database. Deployment and final submission remain outstanding.
+
+## R10 final browser verification
+
+The revised DEC-002 archive/restore behavior was manually browser-verified. An overdue alert was
+shown for an active application and suppressed while archived; restoration made an undismissed
+revision eligible again. A dismissal remained effective through archive and restore for that same
+revision, while a new overdue due-date revision became eligible. Assignment and completed-review
+history remained intact.

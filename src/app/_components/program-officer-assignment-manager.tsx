@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { AssignmentRecord } from "@/lib/assignments/service";
 import { formatApplicationDate } from "./grant-application-format";
+import { notifyOverdueAlertsChanged } from "./overdue-assignment-alerts-client";
 
 export type AssignmentReviewerOption = {
   id: string;
@@ -29,7 +30,6 @@ type AssignmentHistoryViewProps = {
   isLoading: boolean;
   loadError: string;
   archived: boolean;
-  minimumDueDate: string;
   mutationKey: string | null;
   fieldErrors: Record<string, string>;
   onReload: () => void;
@@ -170,7 +170,6 @@ export function AssignmentHistoryView({
   isLoading,
   loadError,
   archived,
-  minimumDueDate,
   mutationKey,
   fieldErrors,
   onReload,
@@ -337,7 +336,6 @@ export function AssignmentHistoryView({
                       defaultValue={assignment.dueDate}
                       id={`assignment-due-date-${assignment.id}`}
                       key={`${assignment.id}-${assignment.dueDateRevision}`}
-                      min={minimumDueDate}
                       name="dueDate"
                       required
                       type="date"
@@ -663,6 +661,7 @@ export function ProgramOfficerAssignmentManager({
           ? successMessage
           : `${successMessage} The assignment history could not be refreshed; use Retry loading history.`,
       );
+      notifyOverdueAlertsChanged();
       router.refresh();
       return true;
     } catch {
@@ -706,14 +705,6 @@ export function ProgramOfficerAssignmentManager({
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const dueDate = String(formData.get("dueDate") ?? "");
-    const currentUtcDate = new Date().toISOString().slice(0, 10);
-    if (dueDate <= currentUtcDate) {
-      setActionError("Choose a due date strictly in the future.");
-      setFieldErrors({
-        [`${assignmentId}.dueDate`]: "Choose a due date strictly in the future.",
-      });
-      return;
-    }
 
     await submitMutation({
       path: `${assignmentsPath}/${encodeURIComponent(assignmentId)}`,
@@ -806,7 +797,6 @@ export function ProgramOfficerAssignmentManager({
           onUpdateDueDate={(event, assignmentId) =>
             void handleUpdateDueDate(event, assignmentId)
           }
-          minimumDueDate={minimumDueDate}
         />
       </div>
     </section>

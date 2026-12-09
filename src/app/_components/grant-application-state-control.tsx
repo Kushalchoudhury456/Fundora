@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { notifyOverdueAlertsChanged } from "./overdue-assignment-alerts-client";
 
 type GrantApplicationStateControlProps = {
   applicationId: string;
@@ -19,6 +20,25 @@ function getErrorMessage(value: unknown): string {
     return value.error;
   }
   return "We couldn't update this application's status. Please try again.";
+}
+
+export async function postApplicationArchiveTransition(
+  applicationId: string,
+  action: "archive" | "restore",
+  fetcher: typeof fetch = fetch,
+): Promise<Response> {
+  const response = await fetcher(
+    `/api/applications/${encodeURIComponent(applicationId)}/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    },
+  );
+  if (response.ok) {
+    notifyOverdueAlertsChanged();
+  }
+  return response;
 }
 
 export function GrantApplicationStateControl({
@@ -45,13 +65,9 @@ export function GrantApplicationStateControl({
     setStatus("");
     setIsSubmitting(true);
     try {
-      const response = await fetch(
-        `/api/applications/${encodeURIComponent(applicationId)}/${action}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: "{}",
-        },
+      const response = await postApplicationArchiveTransition(
+        applicationId,
+        action,
       );
       const payload: unknown = await response.json().catch(() => null);
       if (!response.ok) {

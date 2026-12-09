@@ -3,27 +3,22 @@ import { UserRole } from "@/generated/prisma/enums";
 export type DashboardNavigationKey =
   | "overview"
   | "applications"
-  | "reviewers"
-  | "assignments"
+  | "overdue-alerts"
   | "analytics"
   | "my-assignments"
-  | "completed-reviews"
-  | "profile";
+  | "completed-reviews";
 
 export type DashboardNavigationIcon =
   | "overview"
   | "applications"
-  | "reviewers"
   | "assignments"
-  | "analytics"
-  | "profile";
+  | "analytics";
 
 export type DashboardNavigationItem = {
   key: DashboardNavigationKey;
   label: string;
   icon: DashboardNavigationIcon;
-  href?: string;
-  comingSoon?: true;
+  href: string;
 };
 
 export const dashboardNavigationItems: Record<
@@ -44,16 +39,10 @@ export const dashboardNavigationItems: Record<
       href: "/program-officer/applications",
     },
     {
-      key: "reviewers",
-      label: "Reviewers",
-      icon: "reviewers",
-      comingSoon: true,
-    },
-    {
-      key: "assignments",
-      label: "Assignments",
+      key: "overdue-alerts",
+      label: "Overdue alerts",
       icon: "assignments",
-      comingSoon: true,
+      href: "/program-officer/overdue-alerts",
     },
     {
       key: "analytics",
@@ -80,12 +69,6 @@ export const dashboardNavigationItems: Record<
       label: "Completed Reviews",
       icon: "applications",
       href: "/reviewer/completed-reviews",
-    },
-    {
-      key: "profile",
-      label: "Profile",
-      icon: "profile",
-      comingSoon: true,
     },
   ],
 };

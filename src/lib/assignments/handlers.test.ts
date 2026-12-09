@@ -14,10 +14,13 @@ import {
 } from "./handlers";
 import {
   ArchivedApplicationAssignmentError,
+  AssignmentNotDismissibleError,
   AssignmentNotFoundError,
+  AssignmentNotOverdueError,
   AssignmentNotRemovableError,
   AssignmentRemovalConflictError,
   type AssignmentRecord,
+  type OverdueAssignmentAlert,
 } from "./service";
 
 const programOfficer: AuthenticatedUser = {
@@ -31,6 +34,8 @@ const reviewerId = "00000000-0000-4000-8000-000000000030";
 const assignmentEpisodeId = "00000000-0000-4000-8000-000000000040";
 const assignmentsPath = `/api/applications/${applicationId}/assignments`;
 const episodePath = `${assignmentsPath}/${assignmentEpisodeId}`;
+const overdueAlertsPath = "/api/program-officer/overdue-alerts";
+const dismissalPath = `${overdueAlertsPath}/${assignmentEpisodeId}/dismiss`;
 const assignment: AssignmentRecord = {
   id: assignmentEpisodeId,
   applicationId,
@@ -42,6 +47,14 @@ const assignment: AssignmentRecord = {
   assignedAt: "2026-12-01T10:00:00.000Z",
   removedAt: null,
   completedAt: null,
+};
+const overdueAlert: OverdueAssignmentAlert = {
+  assignmentEpisodeId,
+  applicationId,
+  organizationName: "Evergreen Foundation",
+  reviewerName: "Reviewer One",
+  dueDate: "2026-12-01",
+  dueDateRevision: 1,
 };
 
 function request(
@@ -78,8 +91,14 @@ function assignmentContext(
   };
 }
 
+function alertDismissalContext(episodeId = assignmentEpisodeId) {
+  return {
+    params: Promise.resolve({ assignmentEpisodeId: episodeId }),
+  };
+}
+
 function makeHandlers(options: {
-  authError?: "unauthenticated" | "forbidden";
+  authError?: "unauthenticated" | "forbidden" | "inactive";
   user?: AuthenticatedUser;
   serviceOverrides?: Partial<AssignmentHandlerService>;
   logUnexpectedError?: (diagnostic: AssignmentDiagnostic) => void;
@@ -102,6 +121,11 @@ function makeHandlers(options: {
       applicationId: string;
       assignmentEpisodeId: string;
     };
+    overdueAlertsListed?: { programOfficerId: string };
+    dismissed?: {
+      programOfficerId: string;
+      assignmentEpisodeId: string;
+    };
   } = {};
   const service: AssignmentHandlerService = {
     async createAssignment(actorId, appId, input) {
@@ -111,6 +135,10 @@ function makeHandlers(options: {
     async listApplicationAssignments(actorId, appId) {
       calls.listed = { programOfficerId: actorId, applicationId: appId };
       return [assignment];
+    },
+    async listOverdueAssignmentAlerts(actorId) {
+      calls.overdueAlertsListed = { programOfficerId: actorId };
+      return [overdueAlert];
     },
     async updateAssignmentDueDate(actorId, appId, episodeId, input) {
       calls.updated = {
@@ -129,17 +157,30 @@ function makeHandlers(options: {
       };
       return { ...assignment, removedAt: "2026-12-07T10:00:00.000Z" };
     },
+    async dismissOverdueAssignmentAlert(actorId, episodeId) {
+      calls.dismissed = {
+        programOfficerId: actorId,
+        assignmentEpisodeId: episodeId,
+      };
+    },
     ...options.serviceOverrides,
   };
   const handlers = createAssignmentHandlers({
     async requireProgramOfficer() {
-      if (options.authError === "unauthenticated") {
+      if (
+        options.authError === "unauthenticated" ||
+        options.authError === "inactive"
+      ) {
         throw new UnauthenticatedError();
       }
       if (options.authError === "forbidden") {
         throw new ForbiddenError();
       }
-      return options.user ?? programOfficer;
+      const user = options.user ?? programOfficer;
+      if (user.role !== UserRole.PROGRAM_OFFICER) {
+        throw new ForbiddenError();
+      }
+      return user;
     },
     service,
     logUnexpectedError: options.logUnexpectedError,
@@ -170,6 +211,11 @@ async function callAllOperations(
       request(episodePath, "DELETE"),
       assignmentContext(),
     ),
+    handlers.listOverdueAssignmentAlerts(),
+    handlers.dismissOverdueAssignmentAlert(
+      request(dismissalPath, "POST"),
+      alertDismissalContext(),
+    ),
   ]);
 }
 
@@ -180,14 +226,32 @@ test("requires authentication and Program Officer authorization on every operati
   );
   assert.deepEqual(
     unauthenticatedResponses.map((response) => response.status),
-    [401, 401, 401, 401],
+    [401, 401, 401, 401, 401, 401],
   );
 
   const forbidden = makeHandlers({ authError: "forbidden" });
   const forbiddenResponses = await callAllOperations(forbidden.handlers);
   assert.deepEqual(
     forbiddenResponses.map((response) => response.status),
-    [403, 403, 403, 403],
+    [403, 403, 403, 403, 403, 403],
+  );
+
+  const nonProgramOfficer = makeHandlers({
+    user: { ...programOfficer, role: UserRole.REVIEWER },
+  });
+  const nonProgramOfficerResponses = await callAllOperations(
+    nonProgramOfficer.handlers,
+  );
+  assert.deepEqual(
+    nonProgramOfficerResponses.map((response) => response.status),
+    [403, 403, 403, 403, 403, 403],
+  );
+
+  const inactive = makeHandlers({ authError: "inactive" });
+  const inactiveResponses = await callAllOperations(inactive.handlers);
+  assert.deepEqual(
+    inactiveResponses.map((response) => response.status),
+    [401, 401, 401, 401, 401, 401],
   );
 });
 
@@ -254,6 +318,119 @@ test("lists owner-scoped assignment history in a UI-ready response", async () =>
   });
   assert.deepEqual(await response.json(), { assignments: [assignment] });
   assert.equal(response.headers.get("cache-control"), "private, no-store");
+});
+
+test("lists overdue alerts for the authenticated Program Officer", async () => {
+  const { handlers, calls } = makeHandlers();
+  const response = await handlers.listOverdueAssignmentAlerts();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.overdueAlertsListed, {
+    programOfficerId: programOfficer.id,
+  });
+  assert.deepEqual(await response.json(), { alerts: [overdueAlert] });
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+});
+
+test("dismisses an alert with the authenticated actor and private success response", async () => {
+  const { handlers, calls } = makeHandlers();
+  const response = await handlers.dismissOverdueAssignmentAlert(
+    request(dismissalPath, "POST"),
+    alertDismissalContext(),
+  );
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.dismissed, {
+    programOfficerId: programOfficer.id,
+    assignmentEpisodeId,
+  });
+  assert.deepEqual(await response.json(), { success: true });
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+});
+
+test("protects alert dismissal with same-origin checks and validates the episode ID", async () => {
+  const { handlers, calls } = makeHandlers();
+  const crossOrigin = await handlers.dismissOverdueAssignmentAlert(
+    request(dismissalPath, "POST", undefined, "https://attacker.example"),
+    alertDismissalContext(),
+  );
+  const invalidId = await handlers.dismissOverdueAssignmentAlert(
+    request(`${overdueAlertsPath}/not-an-id/dismiss`, "POST"),
+    alertDismissalContext("not-an-id"),
+  );
+
+  assert.equal(crossOrigin.status, 403);
+  assert.deepEqual(await crossOrigin.json(), {
+    error: "Invalid request origin.",
+  });
+  assert.equal(invalidId.status, 400);
+  assert.equal(calls.dismissed, undefined);
+});
+
+test("maps dismissal eligibility and ownership errors to safe statuses", async () => {
+  const cases = [
+    { error: new AssignmentNotFoundError(), expectedStatus: 404 },
+    { error: new AssignmentNotDismissibleError(), expectedStatus: 409 },
+    { error: new AssignmentNotOverdueError(), expectedStatus: 409 },
+  ];
+
+  for (const testCase of cases) {
+    const { handlers } = makeHandlers({
+      serviceOverrides: {
+        async dismissOverdueAssignmentAlert() {
+          throw testCase.error;
+        },
+      },
+    });
+    const response = await handlers.dismissOverdueAssignmentAlert(
+      request(dismissalPath, "POST"),
+      alertDismissalContext(),
+    );
+
+    assert.equal(response.status, testCase.expectedStatus);
+    assert.equal(
+      (await response.text()).includes(testCase.error.message),
+      false,
+    );
+  }
+});
+
+test("sanitizes and logs unexpected overdue-alert service failures", async () => {
+  const diagnostics: AssignmentDiagnostic[] = [];
+  const { handlers } = makeHandlers({
+    serviceOverrides: {
+      async listOverdueAssignmentAlerts() {
+        throw new Error("internal retrieval detail");
+      },
+      async dismissOverdueAssignmentAlert() {
+        throw new Error("internal dismissal detail");
+      },
+    },
+    logUnexpectedError: (diagnostic) => diagnostics.push(diagnostic),
+  });
+  const retrieval = await handlers.listOverdueAssignmentAlerts();
+  const dismissal = await handlers.dismissOverdueAssignmentAlert(
+    request(dismissalPath, "POST"),
+    alertDismissalContext(),
+  );
+  const bodies = await Promise.all([retrieval.text(), dismissal.text()]);
+
+  assert.deepEqual([retrieval.status, dismissal.status], [500, 500]);
+  assert.ok(
+    bodies.every(
+      (body) =>
+        JSON.parse(body).error ===
+        "The assignment request could not be completed.",
+    ),
+  );
+  assert.equal(
+    bodies.some((body) => body.includes("internal")),
+    false,
+  );
+  assert.deepEqual(
+    diagnostics.map((diagnostic) => diagnostic.operation).sort(),
+    ["dismissOverdueAssignmentAlert", "listOverdueAssignmentAlerts"].sort(),
+  );
 });
 
 test("hides another owner's application and validates route identifiers", async () => {
@@ -460,7 +637,7 @@ test("maps ownership, archive, and assignment lifecycle errors safely", async ()
 
 test("logs unexpected due-date update failures without exposing details", async () => {
   const diagnostics: AssignmentDiagnostic[] = [];
-  const secret = "postgres://user:password@internal-host/db";
+  const secret = "postgresql://synthetic-user:synthetic-password@db.example.invalid:5432/fundora?sslmode=require";
   const failure = Object.assign(new Error(`connection failed: ${secret}`), {
     name: "PrismaClientKnownRequestError",
     code: "P2010",
@@ -511,7 +688,7 @@ test("builds safe diagnostics for non-Error values and controls stack output", (
 });
 
 test("captures only bounded safe adapter fields in diagnostics", () => {
-  const secret = "postgres://user:password@internal-host/db";
+  const secret = "postgresql://synthetic-user:synthetic-password@db.example.invalid:5432/fundora?sslmode=require";
   const error = Object.assign(new Error("failed"), {
     code: "P2010",
     meta: {

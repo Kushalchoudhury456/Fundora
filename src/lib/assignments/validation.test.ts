@@ -60,19 +60,27 @@ test("requires every assignment field and rejects non-future dates", () => {
   );
 });
 
-test("validates a future due-date update and rejects unknown fields", () => {
+test("accepts valid past due-date updates and rejects invalid dates", () => {
   assert.deepEqual(
-    parseUpdateAssignmentDueDateInput({ dueDate: " 2026-12-09 " }, today),
+    parseUpdateAssignmentDueDateInput({ dueDate: " 2026-12-06 " }),
+    { dueDate: "2026-12-06" },
+  );
+  assert.deepEqual(
+    parseUpdateAssignmentDueDateInput({ dueDate: "2026-12-07" }),
+    { dueDate: "2026-12-07" },
+  );
+  assert.deepEqual(
+    parseUpdateAssignmentDueDateInput({ dueDate: "2026-12-09" }),
     { dueDate: "2026-12-09" },
   );
   for (const dueDate of [
-    "2026-12-07",
-    "2026-12-06",
     "2026-02-30",
     "2026-12-09T00:00:00Z",
+    "not-a-date",
+    "",
   ]) {
     assert.throws(
-      () => parseUpdateAssignmentDueDateInput({ dueDate }, today),
+      () => parseUpdateAssignmentDueDateInput({ dueDate }),
       AssignmentInputValidationError,
     );
   }
@@ -80,14 +88,13 @@ test("validates a future due-date update and rejects unknown fields", () => {
     () =>
       parseUpdateAssignmentDueDateInput(
         { dueDate: "2026-12-09", reviewerId },
-        today,
       ),
     (error: unknown) =>
       error instanceof AssignmentInputValidationError &&
       "reviewerId" in error.fieldErrors,
   );
   assert.throws(
-    () => parseUpdateAssignmentDueDateInput({}, today),
+    () => parseUpdateAssignmentDueDateInput({}),
     (error: unknown) =>
       error instanceof AssignmentInputValidationError &&
       error.fieldErrors.dueDate === "This field is required.",

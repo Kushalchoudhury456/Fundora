@@ -50,7 +50,6 @@ function renderHistory(
       onReload={() => undefined}
       onRemove={() => undefined}
       onUpdateDueDate={() => undefined}
-      minimumDueDate="2026-12-11"
       {...overrides}
     />,
   );
@@ -112,6 +111,14 @@ test("shows all episode statuses but management controls only for active assignm
   assert.match(markup, /Due-date revision/);
   assert.equal((markup.match(/>Update due date<\/button>/g) ?? []).length, 1);
   assert.equal((markup.match(/>Remove assignment<\/button>/g) ?? []).length, 1);
+});
+
+test("keeps the future-date minimum for creation but not existing assignment edits", () => {
+  const historyMarkup = renderHistory({ assignments: [activeAssignment] });
+  const creationMarkup = renderCreationForm();
+
+  assert.doesNotMatch(historyMarkup, /min="2026-12-11"/);
+  assert.match(creationMarkup, /min="2026-12-11"/);
 });
 
 test("sends removal as DELETE with an explicit empty JSON object", () => {

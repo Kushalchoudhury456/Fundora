@@ -4,6 +4,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { createApplicationTransaction } from "@/lib/grant-applications/prisma-repository";
 import { prisma } from "@/lib/prisma";
 import type {
+  AssignmentAlertDismissalData,
   AssignmentCreateData,
   AssignmentDueDateTimelineEvent,
   AssignmentDueDateUpdateData,
@@ -13,6 +14,7 @@ import type {
   AssignmentTimelineEvent,
   AssignmentTransaction,
   AssignmentUser,
+  OverdueAssignmentAlert,
   OwnedAssignmentDueDateRecord,
   ReviewerOption,
 } from "./service";
@@ -92,6 +94,28 @@ export function createAssignmentTransaction(
     async findUser(id) {
       const user = await findUser(transaction, id);
       return user ? toAssignmentUser(user) : null;
+    },
+    async findOwnedAssignmentForDismissal(
+      assignmentEpisodeId,
+      programOfficerId,
+    ): Promise<OwnedAssignmentDueDateRecord | null> {
+      const assignment = await transaction.reviewerAssignmentEpisode.findFirst({
+        where: {
+          id: assignmentEpisodeId,
+          application: { ownerId: programOfficerId },
+        },
+        select: {
+          ...assignmentSelect,
+          application: { select: { archivedAt: true } },
+        },
+      });
+      return assignment
+        ? {
+            ...toAssignmentRecord(assignment),
+            applicationArchivedAt:
+              assignment.application.archivedAt?.toISOString() ?? null,
+          }
+        : null;
     },
     async findOwnedAssignment(
       applicationId,
@@ -249,6 +273,12 @@ export function createAssignmentTransaction(
         },
       });
     },
+    async createAlertDismissal(data: AssignmentAlertDismissalData) {
+      await transaction.alertDismissal.createMany({
+        data,
+        skipDuplicates: true,
+      });
+    },
   };
 }
 
@@ -299,6 +329,56 @@ export async function listActiveReviewerOptions(
   }));
 }
 
+export async function listOverdueAssignmentAlerts(
+  client: Prisma.TransactionClient | typeof prisma,
+  programOfficerId: string,
+  currentUtcDate: string,
+): Promise<OverdueAssignmentAlert[]> {
+  const assignments = await client.reviewerAssignmentEpisode.findMany({
+    where: {
+      dueDate: { lt: new Date(`${currentUtcDate}T00:00:00.000Z`) },
+      removedAt: null,
+      completedAt: null,
+      application: {
+        ownerId: programOfficerId,
+        archivedAt: null,
+      },
+    },
+    select: {
+      id: true,
+      applicationId: true,
+      dueDate: true,
+      dueDateRevision: true,
+      application: {
+        select: { organizationName: true },
+      },
+      reviewer: { select: { displayName: true } },
+      dismissals: {
+        where: { programOfficerId },
+        select: { dismissedRevision: true },
+      },
+    },
+    orderBy: [{ dueDate: "asc" }, { id: "asc" }],
+  });
+
+  return assignments
+    .filter(
+      (assignment) =>
+        !assignment.dismissals.some(
+          (dismissal) =>
+            dismissal.dismissedRevision === assignment.dueDateRevision,
+        ),
+    )
+    .map((assignment) => ({
+      assignmentEpisodeId: assignment.id,
+      applicationId: assignment.applicationId,
+      organizationName: assignment.application.organizationName,
+      reviewerName: assignment.reviewer.displayName,
+      dueDate: assignment.dueDate.toISOString().slice(0, 10),
+      dueDateRevision: assignment.dueDateRevision,
+    }));
+}
+
 export const assignmentRepository: BulkAssignmentRepository = {
   listActiveReviewerOptions() {
     return listActiveReviewerOptions(prisma);
@@ -339,6 +419,14 @@ export const assignmentRepository: BulkAssignmentRepository = {
       select: assignmentSelect,
     });
     return assignments.map(toAssignmentRecord);
+  },
+
+  listOverdueAssignmentAlerts(programOfficerId, currentUtcDate) {
+    return listOverdueAssignmentAlerts(
+      prisma,
+      programOfficerId,
+      currentUtcDate,
+    );
   },
 
   transaction<T>(

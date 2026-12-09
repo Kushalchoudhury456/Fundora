@@ -1,5 +1,8 @@
+"use client";
+
 import Link from "next/link";
 import type { UserRole } from "@/generated/prisma/enums";
+import { useProgramOfficerOverdueAlerts } from "./program-officer-overdue-alerts-provider";
 import {
   dashboardNavigationItems,
   getDashboardRoleLabel,
@@ -28,12 +31,6 @@ const navigationIcons: Record<DashboardNavigationIcon, React.ReactNode> = {
       <path d="M14 3.75v4h4M10 12h5M10 15.5h5" />
     </>
   ),
-  reviewers: (
-    <>
-      <circle cx="9" cy="8" r="3" />
-      <path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.5a3 3 0 0 1 0 5.8M17 14a5 5 0 0 1 3.5 4.8" />
-    </>
-  ),
   assignments: (
     <>
       <rect x="5" y="4.5" width="14" height="16" rx="2" />
@@ -45,28 +42,25 @@ const navigationIcons: Record<DashboardNavigationIcon, React.ReactNode> = {
       <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
     </>
   ),
-  profile: (
-    <>
-      <circle cx="12" cy="8" r="3.25" />
-      <path d="M5 20a7 7 0 0 1 14 0" />
-    </>
-  ),
 };
 
 function NavigationLinks({
   items,
   activeItem,
   compact,
+  overdueAlertCount,
+  countUnavailable,
 }: {
   items: readonly DashboardNavigationItem[];
   activeItem: DashboardNavigationKey;
   compact: boolean;
+  overdueAlertCount: number | null;
+  countUnavailable: boolean;
 }) {
   return (
     <ul className="space-y-1">
       {items.map((item) => {
         const labelClass = compact ? "sr-only lg:not-sr-only" : "";
-        const statusClass = compact ? "sr-only lg:not-sr-only" : "";
         const icon = (
           <svg
             aria-hidden="true"
@@ -81,35 +75,46 @@ function NavigationLinks({
             {navigationIcons[item.icon]}
           </svg>
         );
+        const isAlertItem = item.key === "overdue-alerts";
         const label = <span className={labelClass}>{item.label}</span>;
+        const badgeLabel =
+          isAlertItem && overdueAlertCount !== null
+            ? `${item.label}, ${overdueAlertCount} overdue ${
+                overdueAlertCount === 1 ? "alert" : "alerts"
+              }`
+            : isAlertItem && countUnavailable
+              ? `${item.label}, alert count unavailable`
+              : undefined;
+        const badge = isAlertItem && overdueAlertCount !== null &&
+          overdueAlertCount > 0 ? (
+          <span
+            aria-hidden="true"
+            className="ml-auto inline-flex min-w-5 shrink-0 justify-center rounded-full bg-accent px-1 py-0.5 text-[0.625rem] font-bold leading-none text-brand-primary"
+          >
+            {overdueAlertCount > 99 ? "99+" : overdueAlertCount}
+          </span>
+        ) : isAlertItem && countUnavailable ? (
+          <span
+            aria-hidden="true"
+            className="ml-auto inline-flex min-w-5 shrink-0 justify-center rounded-full bg-amber-100 px-1 py-0.5 text-[0.625rem] font-bold leading-none text-amber-900"
+          >
+            !
+          </span>
+        ) : null;
 
         return (
           <li key={item.key}>
-            {item.href ? (
-              <Link
-                aria-current={item.key === activeItem ? "page" : undefined}
-                className="dashboard-nav-link"
-                href={item.href}
-                title={compact ? item.label : undefined}
-              >
-                {icon}
-                {label}
-              </Link>
-            ) : (
-              <div
-                aria-disabled="true"
-                className="dashboard-nav-disabled"
-                title={compact ? `${item.label} — Coming soon` : undefined}
-              >
-                {icon}
-                {label}
-                {item.comingSoon ? (
-                  <span className={`dashboard-nav-status ${statusClass}`}>
-                    Coming soon
-                  </span>
-                ) : null}
-              </div>
-            )}
+            <Link
+              aria-current={item.key === activeItem ? "page" : undefined}
+              aria-label={badgeLabel}
+              className="dashboard-nav-link"
+              href={item.href}
+              title={compact ? item.label : undefined}
+            >
+              {icon}
+              {label}
+              {badge}
+            </Link>
           </li>
         );
       })}
@@ -117,13 +122,18 @@ function NavigationLinks({
   );
 }
 
-export function DashboardNavigation({
+export function DashboardNavigationView({
   role,
   activeItem,
-}: DashboardNavigationProps) {
+  overdueAlertCount = null,
+  countUnavailable = false,
+}: DashboardNavigationProps & {
+  overdueAlertCount?: number | null;
+  countUnavailable?: boolean;
+}) {
   const roleLabel = getDashboardRoleLabel(role);
   const items = dashboardNavigationItems[role];
-  const overviewPath = items[0].href ?? "/";
+  const overviewPath = items[0].href;
 
   return (
     <>
@@ -167,7 +177,9 @@ export function DashboardNavigation({
             <NavigationLinks
               activeItem={activeItem}
               compact={false}
+              countUnavailable={countUnavailable}
               items={items}
+              overdueAlertCount={overdueAlertCount}
             />
           </nav>
         </div>
@@ -199,7 +211,9 @@ export function DashboardNavigation({
           <NavigationLinks
             activeItem={activeItem}
             compact
+            countUnavailable={countUnavailable}
             items={items}
+            overdueAlertCount={overdueAlertCount}
           />
         </nav>
         <div className="mt-auto hidden border-t border-white/10 px-3 pt-5 text-xs leading-5 text-white/50 lg:block">
@@ -207,5 +221,17 @@ export function DashboardNavigation({
         </div>
       </aside>
     </>
+  );
+}
+
+export function DashboardNavigation(props: DashboardNavigationProps) {
+  const { alerts, loadError } = useProgramOfficerOverdueAlerts();
+
+  return (
+    <DashboardNavigationView
+      {...props}
+      countUnavailable={alerts === null && loadError !== ""}
+      overdueAlertCount={alerts?.length ?? null}
+    />
   );
 }

@@ -23,6 +23,8 @@ const LIST_QUERY_FIELDS = new Set([
   "search",
   "fundingRoundId",
   "status",
+  "programOfficerId",
+  "overdue",
   "view",
   "sort",
   "direction",
@@ -74,6 +76,8 @@ export type ApplicationListQuery = {
   search: string;
   fundingRoundId?: string;
   status?: ApplicationStatus;
+  programOfficerId?: string;
+  overdue: boolean;
   view: "active" | "archived";
   sort: ApplicationSortField;
   direction: SortDirection;
@@ -323,7 +327,7 @@ export function parseApplicationListQuery(
     errors.search = "Search must be 100 characters or fewer.";
   }
 
-  const fundingRoundId = searchParams.get("fundingRoundId") ?? undefined;
+  const fundingRoundId = searchParams.get("fundingRoundId") || undefined;
   if (
     fundingRoundId !== undefined &&
     !APPLICATION_ID_PATTERN.test(fundingRoundId)
@@ -337,6 +341,26 @@ export function parseApplicationListQuery(
     : undefined;
   if (rawStatus && !status) {
     errors.status = "Select a valid application status.";
+  }
+
+  const rawProgramOfficerId = searchParams.get("programOfficerId");
+  const programOfficerId = rawProgramOfficerId || undefined;
+  if (
+    programOfficerId !== undefined &&
+    !APPLICATION_ID_PATTERN.test(programOfficerId)
+  ) {
+    errors.programOfficerId = "Select a valid Program Officer.";
+  }
+
+  const rawOverdue = searchParams.get("overdue");
+  const overdue = rawOverdue === "true";
+  if (
+    rawOverdue !== null &&
+    rawOverdue !== "" &&
+    rawOverdue !== "true" &&
+    rawOverdue !== "false"
+  ) {
+    errors.overdue = "Select whether to show overdue reviews.";
   }
 
   const rawView = searchParams.get("view") ?? "active";
@@ -376,6 +400,8 @@ export function parseApplicationListQuery(
     search,
     fundingRoundId,
     status,
+    programOfficerId,
+    overdue,
     view,
     sort: resolvedSort,
     direction: direction ?? DEFAULT_SORT_DIRECTIONS[resolvedSort],

@@ -20,6 +20,7 @@ import { CurrencyAmount } from "./currency-amount";
 type GrantApplicationListProps = {
   result: ApplicationListResult;
   fundingRounds: FundingRoundOption[];
+  currentProgramOfficer: { id: string; displayName: string };
   query: ApplicationListQuery;
   filterError?: string;
   bulkAssignmentPanel?: ReactNode;
@@ -65,6 +66,12 @@ function listHref(
   }
   if (query.status) {
     params.set("status", query.status);
+  }
+  if (query.programOfficerId) {
+    params.set("programOfficerId", query.programOfficerId);
+  }
+  if (query.overdue) {
+    params.set("overdue", "true");
   }
   return `/program-officer/applications?${params.toString()}`;
 }
@@ -137,6 +144,7 @@ function ApplicationCard({
 export function GrantApplicationList({
   result,
   fundingRounds,
+  currentProgramOfficer,
   query,
   filterError,
   bulkAssignmentPanel,
@@ -257,6 +265,36 @@ export function GrantApplicationList({
           </select>
         </div>
         <div>
+          <label className="mb-1.5 block text-xs font-semibold text-muted" htmlFor="program-officer-filter">
+            Owning Program Officer
+          </label>
+          <select
+            className="w-full rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-brand-primary focus:ring-4 focus:ring-brand-primary/10"
+            defaultValue={query.programOfficerId ?? ""}
+            id="program-officer-filter"
+            name="programOfficerId"
+          >
+            <option value="">All visible officers</option>
+            <option value={currentProgramOfficer.id}>
+              {currentProgramOfficer.displayName}
+            </option>
+          </select>
+        </div>
+        <div>
+          <label className="mb-1.5 block text-xs font-semibold text-muted" htmlFor="overdue-filter">
+            Overdue reviews
+          </label>
+          <select
+            className="w-full rounded-lg border border-border bg-white px-3 py-2.5 text-sm outline-none focus:border-brand-primary focus:ring-4 focus:ring-brand-primary/10"
+            defaultValue={query.overdue ? "true" : ""}
+            id="overdue-filter"
+            name="overdue"
+          >
+            <option value="">Any review status</option>
+            <option value="true">Has overdue reviews</option>
+          </select>
+        </div>
+        <div>
           <label className="mb-1.5 block text-xs font-semibold text-muted" htmlFor="sort-field">
             Sort by
           </label>
@@ -295,7 +333,17 @@ export function GrantApplicationList({
         </button>
         <Link
           className="button-secondary self-end px-4"
-          href={listHref({ ...query, search: "", fundingRoundId: undefined, status: undefined }, 1)}
+          href={listHref(
+            {
+              ...query,
+              search: "",
+              fundingRoundId: undefined,
+              status: undefined,
+              programOfficerId: undefined,
+              overdue: false,
+            },
+            1,
+          )}
         >
           Clear
         </Link>
@@ -406,7 +454,11 @@ export function GrantApplicationList({
       ) : (
         <section className="surface-card px-6 py-12 text-center">
           <p className="text-base font-semibold">
-            {query.search || query.status || query.fundingRoundId
+            {query.search ||
+            query.status ||
+            query.fundingRoundId ||
+            query.programOfficerId ||
+            query.overdue
               ? "No applications match these filters."
               : query.view === "archived"
                 ? "No archived applications."

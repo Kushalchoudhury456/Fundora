@@ -9,6 +9,8 @@ import {
 } from "@/generated/prisma/enums";
 import type { Prisma, PrismaClient } from "@/generated/prisma/client";
 import {
+  AssignmentNotDismissibleError,
+  AssignmentNotFoundError,
   AssignmentNotRemovableError,
   createAssignmentService,
   ReviewerAlreadyReviewedError,
@@ -575,6 +577,25 @@ function assertDisposableConcurrencyBranch(): void {
   }
 }
 
+const R10_DISMISSAL_CONCURRENCY_BRANCH_HOST =
+  "ep-spring-waterfall-bi5os0ob.c-5.ap-southeast-1.aws.neon.tech";
+
+function assertR10DismissalConcurrencyBranch(): void {
+  for (const name of ["DATABASE_URL", "DIRECT_URL"]) {
+    let hostname = "";
+    try {
+      hostname = new URL(process.env[name] ?? "").hostname;
+    } catch {
+      // Treated as a mismatch below; the value is never printed.
+    }
+    if (hostname !== R10_DISMISSAL_CONCURRENCY_BRANCH_HOST) {
+      throw new Error(
+        `${name} must target the R10 disposable concurrency-test Neon branch; refusing to run.`,
+      );
+    }
+  }
+}
+
 function withTimeout<T>(
   promise: Promise<T>,
   milliseconds: number,
@@ -893,15 +914,21 @@ test(
   },
 );
 
-// Only the development Neon branch is allowed; fixtures are written inside one
-// transaction that is always rolled back.
+// The disposable endpoint is available only to the two R10 probes that verify
+// the runtime identity before entering their rollback-only fixture transactions.
 const DEVELOPMENT_BRANCH_HOST =
   "ep-blue-flower-biu7tawa.c-5.ap-southeast-1.aws.neon.tech";
+const DISPOSABLE_R10_BRANCH_HOST =
+  "ep-crimson-sun-biotpt32.c-5.ap-southeast-1.aws.neon.tech";
+const DISPOSABLE_R10_TEST_FLAG = "FUNDORA_ALLOW_DISPOSABLE_NEON_TESTS";
 const REVIEW_TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 30_000 };
 
 class RollbackProbe extends Error {}
 
-function assertDevelopmentBranch(): void {
+function assertDevelopmentBranch(
+  allowDisposableR10Branch = false,
+): "development" | "disposable-r10" {
+  let target: "development" | "disposable-r10" | null = null;
   for (const name of ["DATABASE_URL", "DIRECT_URL"]) {
     let hostname = "";
     try {
@@ -909,13 +936,95 @@ function assertDevelopmentBranch(): void {
     } catch {
       // An unset or malformed value fails the check below.
     }
-    if (hostname !== DEVELOPMENT_BRANCH_HOST) {
+
+    const currentTarget =
+      hostname === DEVELOPMENT_BRANCH_HOST
+        ? "development"
+        : allowDisposableR10Branch &&
+            process.env[DISPOSABLE_R10_TEST_FLAG] === "1" &&
+            hostname === DISPOSABLE_R10_BRANCH_HOST
+          ? "disposable-r10"
+          : null;
+    if (currentTarget === null || (target !== null && target !== currentTarget)) {
       throw new Error(
-        `${name} must target the development Neon branch; refusing to run.`,
+        `${name} is not an allowed integration-test database; refusing to run.`,
       );
     }
+    target = currentTarget;
+  }
+
+  if (target === null) {
+    throw new Error("No integration-test database target was verified.");
+  }
+  return target;
+}
+
+async function assertDisposableR10RuntimeIdentity(
+  prisma: PrismaClient,
+): Promise<void> {
+  const hostname = new URL(process.env.DATABASE_URL ?? "").hostname;
+  if (hostname !== DISPOSABLE_R10_BRANCH_HOST) {
+    throw new Error("Prisma DATABASE_URL is not the approved disposable endpoint.");
+  }
+
+  const [identity] = await prisma.$queryRaw<
+    Array<{ databaseName: string; databaseUser: string }>
+  >`
+    SELECT
+      current_database()::text AS "databaseName",
+      current_user::text AS "databaseUser"
+  `;
+  if (
+    identity?.databaseName !== "neondb" ||
+    identity?.databaseUser !== "neondb_owner"
+  ) {
+    throw new Error("Prisma is connected to an unexpected disposable database identity.");
   }
 }
+
+test("integration database guard preserves development and gates the exact disposable host", () => {
+  const previous = {
+    databaseUrl: process.env.DATABASE_URL,
+    directUrl: process.env.DIRECT_URL,
+    disposableFlag: process.env[DISPOSABLE_R10_TEST_FLAG],
+  };
+  const restore = (name: string, value: string | undefined) => {
+    if (value === undefined) {
+      delete process.env[name];
+    } else {
+      process.env[name] = value;
+    }
+  };
+
+  try {
+    const developmentUrl = `postgresql://${DEVELOPMENT_BRANCH_HOST}/neondb`;
+    const disposableUrl = `postgresql://${DISPOSABLE_R10_BRANCH_HOST}/neondb`;
+    process.env.DATABASE_URL = developmentUrl;
+    process.env.DIRECT_URL = developmentUrl;
+    delete process.env[DISPOSABLE_R10_TEST_FLAG];
+    assert.equal(assertDevelopmentBranch(), "development");
+
+    process.env.DATABASE_URL = disposableUrl;
+    process.env.DIRECT_URL = disposableUrl;
+    assert.throws(() => assertDevelopmentBranch(true));
+    process.env[DISPOSABLE_R10_TEST_FLAG] = "1";
+    assert.equal(assertDevelopmentBranch(true), "disposable-r10");
+    assert.throws(() => assertDevelopmentBranch());
+
+    const unknownUrl = "postgresql://unknown-neon-branch.example/neondb";
+    process.env.DATABASE_URL = unknownUrl;
+    process.env.DIRECT_URL = unknownUrl;
+    assert.throws(() => assertDevelopmentBranch(true));
+
+    process.env.DATABASE_URL = developmentUrl;
+    process.env.DIRECT_URL = disposableUrl;
+    assert.throws(() => assertDevelopmentBranch(true));
+  } finally {
+    restore("DATABASE_URL", previous.databaseUrl);
+    restore("DIRECT_URL", previous.directUrl);
+    restore(DISPOSABLE_R10_TEST_FLAG, previous.disposableFlag);
+  }
+});
 
 async function createExistingReviewFixture(
   transaction: Prisma.TransactionClient,
@@ -1447,5 +1556,729 @@ test(
       }, REVIEW_TRANSACTION_OPTIONS),
       RollbackProbe,
     );
+  },
+);
+
+test(
+  "Neon overdue alerts enforce ownership, lifecycle, UTC boundary, and revision dismissals (rolled back)",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    const { prisma } = await import("@/lib/prisma");
+    const databaseTarget = assertDevelopmentBranch(true);
+    if (databaseTarget === "disposable-r10") {
+      await assertDisposableR10RuntimeIdentity(prisma);
+    }
+    const [
+      { createAssignmentService },
+      {
+        assignmentRepository,
+        createAssignmentTransaction,
+        listOverdueAssignmentAlerts,
+      },
+    ] = await Promise.all([
+      import("./service"),
+      import("./prisma-repository"),
+    ]);
+    const token = `r10alerts-${randomUUID()}`;
+    const currentUtcDate = "2099-12-04";
+    class RollbackProbe extends Error {}
+
+    await assert.rejects(
+      prisma.$transaction(async (databaseTransaction) => {
+        const { owner, otherOwner, round } = await createEligibilityScope(
+          databaseTransaction,
+          token,
+        );
+        const reviewer = await databaseTransaction.user.create({
+          data: {
+            email: `${token}-reviewer@fundora.test`,
+            passwordHash: "not-a-real-password-hash",
+            displayName: `${token} Reviewer`,
+            role: UserRole.REVIEWER,
+          },
+          select: { id: true, displayName: true },
+        });
+        const makeApplication = async (
+          index: number,
+          ownerId: string,
+          archivedAt: Date | null = null,
+        ) =>
+          databaseTransaction.grantApplication.create({
+            data: eligibilityApplication(
+              token,
+              index,
+              ownerId,
+              round.id,
+              {
+                status: ApplicationStatus.ASSIGNED,
+                ...(archivedAt !== null && { archivedAt }),
+              },
+            ),
+            select: { id: true, organizationName: true },
+          });
+        const makeAssignment = (
+          applicationId: string,
+          dueDate: string,
+          lifecycle: {
+            dueDateRevision?: number;
+            removedAt?: Date;
+            completedAt?: Date;
+          } = {},
+        ) =>
+          databaseTransaction.reviewerAssignmentEpisode.create({
+            data: {
+              applicationId,
+              reviewerId: reviewer.id,
+              assignedById: owner.id,
+              dueDate: new Date(`${dueDate}T00:00:00.000Z`),
+              dueDateRevision: lifecycle.dueDateRevision ?? 1,
+              ...(lifecycle.removedAt && { removedAt: lifecycle.removedAt }),
+              ...(lifecycle.completedAt && {
+                completedAt: lifecycle.completedAt,
+              }),
+            },
+            select: { id: true },
+          });
+        const addDismissal = (
+          assignmentEpisodeId: string,
+          programOfficerId: string,
+          dismissedRevision: number,
+        ) =>
+          databaseTransaction.alertDismissal.create({
+            data: {
+              assignmentEpisodeId,
+              programOfficerId,
+              dismissedRevision,
+            },
+          });
+
+        const earlyApplication = await makeApplication(1, owner.id);
+        const early = await makeAssignment(earlyApplication.id, "2099-12-01");
+        const ordinaryApplication = await makeApplication(2, owner.id);
+        const ordinary = await makeAssignment(
+          ordinaryApplication.id,
+          "2099-12-02",
+        );
+        const currentDismissalApplication = await makeApplication(3, owner.id);
+        const currentDismissal = await makeAssignment(
+          currentDismissalApplication.id,
+          "2099-12-02",
+        );
+        await addDismissal(currentDismissal.id, owner.id, 1);
+        const revisedApplication = await makeApplication(4, owner.id);
+        const revised = await makeAssignment(
+          revisedApplication.id,
+          "2099-12-02",
+        );
+        await addDismissal(revised.id, owner.id, 1);
+        const foreignDismissalApplication = await makeApplication(5, owner.id);
+        const foreignDismissal = await makeAssignment(
+          foreignDismissalApplication.id,
+          "2099-12-02",
+        );
+        await addDismissal(foreignDismissal.id, otherOwner.id, 1);
+
+        const sameDayApplication = await makeApplication(6, owner.id);
+        await makeAssignment(sameDayApplication.id, currentUtcDate);
+        const futureApplication = await makeApplication(7, owner.id);
+        await makeAssignment(futureApplication.id, "2099-12-05");
+        const archivedApplication = await makeApplication(
+          8,
+          owner.id,
+          new Date("2099-12-01T00:00:00.000Z"),
+        );
+        const archivedAssignment = await makeAssignment(
+          archivedApplication.id,
+          "2099-12-02",
+        );
+        const otherOwnerApplication = await makeApplication(9, otherOwner.id);
+        await makeAssignment(otherOwnerApplication.id, "2099-12-02");
+        const removedApplication = await makeApplication(10, owner.id);
+        await makeAssignment(removedApplication.id, "2099-12-02", {
+          removedAt: new Date("2099-12-03T00:00:00.000Z"),
+        });
+        const completedApplication = await makeApplication(11, owner.id);
+        await makeAssignment(completedApplication.id, "2099-12-02", {
+          completedAt: new Date("2099-12-03T00:00:00.000Z"),
+        });
+
+        const repository: AssignmentRepository = {
+          ...assignmentRepository,
+          transaction: (work) =>
+            work(createAssignmentTransaction(databaseTransaction)),
+        };
+        const updated = await createAssignmentService(
+          repository,
+          () => new Date("2099-12-01T12:00:00.000Z"),
+        ).updateAssignmentDueDate(
+          owner.id,
+          revisedApplication.id,
+          revised.id,
+          { dueDate: "2099-12-03" },
+        );
+        assert.equal(updated.dueDateRevision, 2);
+
+        const alerts = await listOverdueAssignmentAlerts(
+          databaseTransaction,
+          owner.id,
+          currentUtcDate,
+        );
+        const expected = [
+          { id: early.id, dueDate: "2099-12-01" },
+          { id: ordinary.id, dueDate: "2099-12-02" },
+          { id: foreignDismissal.id, dueDate: "2099-12-02" },
+          { id: revised.id, dueDate: "2099-12-03" },
+        ].sort(
+          (left, right) =>
+            left.dueDate.localeCompare(right.dueDate) ||
+            left.id.localeCompare(right.id),
+        );
+
+        assert.deepEqual(
+          alerts.map((alert) => ({
+            id: alert.assignmentEpisodeId,
+            dueDate: alert.dueDate,
+          })),
+          expected,
+        );
+        assert.ok(
+          !alerts.some(
+            (alert) => alert.assignmentEpisodeId === archivedAssignment.id,
+          ),
+        );
+
+        await databaseTransaction.grantApplication.update({
+          where: { id: archivedApplication.id },
+          data: { archivedAt: null },
+        });
+        const restoredAlerts = await listOverdueAssignmentAlerts(
+          databaseTransaction,
+          owner.id,
+          currentUtcDate,
+        );
+        assert.ok(
+          restoredAlerts.some(
+            (alert) => alert.assignmentEpisodeId === archivedAssignment.id,
+          ),
+        );
+
+        await databaseTransaction.grantApplication.update({
+          where: { id: currentDismissalApplication.id },
+          data: { archivedAt: new Date("2099-12-01T00:00:00.000Z") },
+        });
+        const hiddenDismissedAlerts = await listOverdueAssignmentAlerts(
+          databaseTransaction,
+          owner.id,
+          currentUtcDate,
+        );
+        assert.ok(
+          !hiddenDismissedAlerts.some(
+            (alert) => alert.assignmentEpisodeId === currentDismissal.id,
+          ),
+        );
+        await databaseTransaction.grantApplication.update({
+          where: { id: currentDismissalApplication.id },
+          data: { archivedAt: null },
+        });
+        const restoredDismissedAlerts = await listOverdueAssignmentAlerts(
+          databaseTransaction,
+          owner.id,
+          currentUtcDate,
+        );
+        assert.ok(
+          !restoredDismissedAlerts.some(
+            (alert) => alert.assignmentEpisodeId === currentDismissal.id,
+          ),
+        );
+        assert.equal(
+          restoredAlerts.find((alert) => alert.assignmentEpisodeId === revised.id)
+            ?.dueDateRevision,
+          2,
+        );
+        assert.ok(
+          !alerts.some(
+            (alert) => alert.assignmentEpisodeId === currentDismissal.id,
+          ),
+        );
+        assert.deepEqual(Object.keys(restoredAlerts[0]).sort(), [
+          "applicationId",
+          "assignmentEpisodeId",
+          "dueDate",
+          "dueDateRevision",
+          "organizationName",
+          "reviewerName",
+        ]);
+        assert.equal(restoredAlerts[0].reviewerName, reviewer.displayName);
+        throw new RollbackProbe();
+      }, REVIEW_TRANSACTION_OPTIONS),
+      RollbackProbe,
+    );
+  },
+);
+
+test(
+  "Neon alert dismissal is owner-scoped, current-revision aware, and idempotent (rolled back)",
+  { skip: process.env.FUNDORA_DATABASE_INTEGRATION !== "1" },
+  async () => {
+    await import("dotenv/config");
+    const { prisma } = await import("@/lib/prisma");
+    const databaseTarget = assertDevelopmentBranch(true);
+    if (databaseTarget === "disposable-r10") {
+      await assertDisposableR10RuntimeIdentity(prisma);
+    }
+    const [
+      { createAssignmentService },
+      {
+        assignmentRepository,
+        createAssignmentTransaction,
+        listOverdueAssignmentAlerts,
+      },
+    ] = await Promise.all([
+      import("./service"),
+      import("./prisma-repository"),
+    ]);
+    const token = `r10dismiss-${randomUUID()}`;
+    class RollbackProbe extends Error {}
+
+    await assert.rejects(
+      prisma.$transaction(async (databaseTransaction) => {
+        const { owner, otherOwner, round } = await createEligibilityScope(
+          databaseTransaction,
+          token,
+        );
+        const reviewer = await databaseTransaction.user.create({
+          data: {
+            email: `${token}-reviewer@fundora.test`,
+            passwordHash: "not-a-real-password-hash",
+            displayName: `${token} Reviewer`,
+            role: UserRole.REVIEWER,
+          },
+          select: { id: true },
+        });
+        const application = await databaseTransaction.grantApplication.create({
+          data: eligibilityApplication(token, 1, owner.id, round.id, {
+            status: ApplicationStatus.ASSIGNED,
+          }),
+          select: { id: true },
+        });
+        const assignment =
+          await databaseTransaction.reviewerAssignmentEpisode.create({
+            data: {
+              applicationId: application.id,
+              reviewerId: reviewer.id,
+              assignedById: owner.id,
+              dueDate: new Date("2099-12-01T00:00:00.000Z"),
+            },
+            select: { id: true },
+          });
+        await databaseTransaction.alertDismissal.create({
+          data: {
+            assignmentEpisodeId: assignment.id,
+            programOfficerId: owner.id,
+            dismissedRevision: 1,
+          },
+        });
+
+        const repository: AssignmentRepository = {
+          ...assignmentRepository,
+          transaction: (work) =>
+            work(createAssignmentTransaction(databaseTransaction)),
+        };
+        const updateService = createAssignmentService(
+          repository,
+          () => new Date("2099-12-01T12:00:00.000Z"),
+        );
+        const updated = await updateService.updateAssignmentDueDate(
+          owner.id,
+          application.id,
+          assignment.id,
+          { dueDate: "2099-12-02" },
+        );
+        assert.equal(updated.dueDateRevision, 2);
+        await databaseTransaction.grantApplication.update({
+          where: { id: application.id },
+          data: { archivedAt: new Date("2099-12-02T00:00:00.000Z") },
+        });
+
+        const dismissalService = createAssignmentService(
+          repository,
+          () => new Date("2099-12-03T12:00:00.000Z"),
+        );
+        await assert.rejects(
+          dismissalService.dismissOverdueAssignmentAlert(
+            owner.id,
+            assignment.id,
+          ),
+          AssignmentNotDismissibleError,
+        );
+        const archivedDismissals =
+          await databaseTransaction.alertDismissal.findMany({
+            where: { assignmentEpisodeId: assignment.id },
+            select: { programOfficerId: true, dismissedRevision: true },
+          });
+        assert.deepEqual(archivedDismissals, [
+          { programOfficerId: owner.id, dismissedRevision: 1 },
+        ]);
+
+        await databaseTransaction.grantApplication.update({
+          where: { id: application.id },
+          data: { archivedAt: null },
+        });
+        const restoredAlerts = await listOverdueAssignmentAlerts(
+          databaseTransaction,
+          owner.id,
+          "2099-12-03",
+        );
+        assert.deepEqual(
+          restoredAlerts.map((alert) => ({
+            assignmentEpisodeId: alert.assignmentEpisodeId,
+            dueDateRevision: alert.dueDateRevision,
+          })),
+          [{ assignmentEpisodeId: assignment.id, dueDateRevision: 2 }],
+        );
+        await dismissalService.dismissOverdueAssignmentAlert(
+          owner.id,
+          assignment.id,
+        );
+        await dismissalService.dismissOverdueAssignmentAlert(
+          owner.id,
+          assignment.id,
+        );
+        await assert.rejects(
+          dismissalService.dismissOverdueAssignmentAlert(
+            otherOwner.id,
+            assignment.id,
+          ),
+          AssignmentNotFoundError,
+        );
+
+        const dismissals = await databaseTransaction.alertDismissal.findMany({
+          where: { assignmentEpisodeId: assignment.id },
+          select: { programOfficerId: true, dismissedRevision: true },
+          orderBy: { dismissedRevision: "asc" },
+        });
+        assert.deepEqual(dismissals, [
+          { programOfficerId: owner.id, dismissedRevision: 1 },
+          { programOfficerId: owner.id, dismissedRevision: 2 },
+        ]);
+        assert.deepEqual(
+          await listOverdueAssignmentAlerts(
+            databaseTransaction,
+            owner.id,
+            "2099-12-03",
+          ),
+          [],
+        );
+        throw new RollbackProbe();
+      }, REVIEW_TRANSACTION_OPTIONS),
+      RollbackProbe,
+    );
+  },
+);
+
+test(
+  "Neon concurrent-overdue-alert-dismissal-race: both requests succeed with one dismissal",
+  {
+    skip:
+      process.env.FUNDORA_DATABASE_INTEGRATION !== "1" ||
+      process.env.FUNDORA_DATABASE_CONCURRENCY !== "1",
+    timeout: CONCURRENCY_TEST_TIMEOUT_MS,
+  },
+  async (t) => {
+    await import("dotenv/config");
+    assertR10DismissalConcurrencyBranch();
+
+    const [{ PrismaClient: PrismaClientConstructor }, { PrismaNeon }] =
+      await Promise.all([
+        import("@/generated/prisma/client"),
+        import("@prisma/adapter-neon"),
+      ]);
+    const { assignmentRepository, createAssignmentTransaction } = await import(
+      "./prisma-repository"
+    );
+    const connectionString = process.env.DATABASE_URL as string;
+    const clients: PrismaClient[] = [];
+    const newClient = () => {
+      const client = new PrismaClientConstructor({
+        adapter: new PrismaNeon({ connectionString }),
+      });
+      clients.push(client);
+      return client;
+    };
+
+    function repositoryFor(
+      client: PrismaClient,
+      hooks: {
+        onStart?: (pid: number) => void;
+        afterLockApplication?: () => Promise<void>;
+      } = {},
+    ): AssignmentRepository {
+      return {
+        ...assignmentRepository,
+        transaction<T>(
+          work: Parameters<AssignmentRepository["transaction"]>[0] extends (
+            transaction: infer Transaction,
+          ) => Promise<unknown>
+            ? (transaction: Transaction) => Promise<T>
+            : never,
+        ): Promise<T> {
+          return client.$transaction(
+            async (databaseTransaction) => {
+              hooks.onStart?.(await backendPid(databaseTransaction));
+              const real = createAssignmentTransaction(databaseTransaction);
+              return work({
+                ...real,
+                async lockApplication(id: string) {
+                  await real.lockApplication(id);
+                  await hooks.afterLockApplication?.();
+                },
+              });
+            },
+            { maxWait: 10_000, timeout: 40_000 },
+          );
+        },
+      };
+    }
+
+    const gateA = createDeferred();
+    const aHoldsLock = createDeferred();
+    const pidAKnown = createDeferred<number>();
+    const pidBKnown = createDeferred<number>();
+    let resultA: Promise<Settled<unknown>> | undefined;
+    let resultB: Promise<Settled<unknown>> | undefined;
+    let primaryFailure: unknown;
+    let hasPrimaryFailure = false;
+    const cleanupFailures: Array<{ operation: string; error: unknown }> = [];
+
+    async function attemptCleanup(
+      operation: string,
+      action: () => Promise<unknown>,
+    ): Promise<void> {
+      try {
+        await action();
+      } catch (error) {
+        cleanupFailures.push({ operation, error });
+      }
+    }
+
+    try {
+      const setupClient = newClient();
+      const clientA = newClient();
+      const clientB = newClient();
+      const observer = newClient();
+      const token = `r10-dismiss-concurrency-${randomUUID()}`;
+      const fixture = await setupClient.$transaction(
+        async (databaseTransaction) => {
+          const owner = await databaseTransaction.user.create({
+            data: {
+              email: `${token}-owner@fundora.test`,
+              passwordHash: "not-a-real-password-hash",
+              displayName: "R10 concurrency fixture PO",
+              role: UserRole.PROGRAM_OFFICER,
+            },
+            select: { id: true },
+          });
+          const reviewer = await databaseTransaction.user.create({
+            data: {
+              email: `${token}-reviewer@fundora.test`,
+              passwordHash: "not-a-real-password-hash",
+              displayName: "R10 concurrency fixture Reviewer",
+              role: UserRole.REVIEWER,
+            },
+            select: { id: true },
+          });
+          const fundingRound = await databaseTransaction.fundingRound.create({
+            data: { name: `${token}-round` },
+            select: { id: true },
+          });
+          const application =
+            await databaseTransaction.grantApplication.create({
+              data: eligibilityApplication(
+                token,
+                1,
+                owner.id,
+                fundingRound.id,
+                { status: ApplicationStatus.ASSIGNED },
+              ),
+              select: { id: true },
+            });
+          const assignment =
+            await databaseTransaction.reviewerAssignmentEpisode.create({
+              data: {
+                applicationId: application.id,
+                reviewerId: reviewer.id,
+                assignedById: owner.id,
+                dueDate: new Date("2099-12-02T00:00:00.000Z"),
+                dueDateRevision: 1,
+              },
+              select: { id: true, dueDateRevision: true },
+            });
+          return {
+            programOfficerId: owner.id,
+            assignmentEpisodeId: assignment.id,
+            dueDateRevision: assignment.dueDateRevision,
+          };
+        },
+        { maxWait: 10_000, timeout: 40_000 },
+      );
+      const fixedNow = () => new Date("2099-12-03T12:00:00.000Z");
+      const serviceA = createAssignmentService(
+        repositoryFor(clientA, {
+          onStart: pidAKnown.resolve,
+          async afterLockApplication() {
+            aHoldsLock.resolve();
+            await gateA.promise;
+          },
+        }),
+        fixedNow,
+      );
+      const serviceB = createAssignmentService(
+        repositoryFor(clientB, { onStart: pidBKnown.resolve }),
+        fixedNow,
+      );
+
+      resultA = settle(
+        serviceA.dismissOverdueAssignmentAlert(
+          fixture.programOfficerId,
+          fixture.assignmentEpisodeId,
+        ),
+      );
+      await withTimeout(
+        aHoldsLock.promise,
+        OBSERVATION_TIMEOUT_MS,
+        "A to hold the application-row lock",
+      );
+      const pidA = await withTimeout(
+        pidAKnown.promise,
+        OBSERVATION_TIMEOUT_MS,
+        "A to record its backend pid",
+      );
+
+      let bSettled = false;
+      resultB = settle(
+        serviceB.dismissOverdueAssignmentAlert(
+          fixture.programOfficerId,
+          fixture.assignmentEpisodeId,
+        ),
+      );
+      void resultB.then(() => {
+        bSettled = true;
+      });
+      const pidB = await withTimeout(
+        pidBKnown.promise,
+        OBSERVATION_TIMEOUT_MS,
+        "B to start its transaction",
+      );
+      const observerPid = await backendPid(observer);
+      assert.equal(new Set([pidA, pidB, observerPid]).size, 3);
+
+      await pollUntil(
+        async () => {
+          if (bSettled) {
+            throw new Error("B finished before it was observed waiting on A.");
+          }
+          const [activity] = await observer.$queryRaw<
+            Array<{
+              waitEventType: string | null;
+              query: string;
+              blockers: number[];
+            }>
+          >`
+            SELECT wait_event_type AS "waitEventType",
+                   query,
+                   pg_blocking_pids(pid)::int[] AS blockers
+            FROM pg_stat_activity
+            WHERE pid = ${pidB}
+          `;
+          const [ungranted] = await observer.$queryRaw<Array<{ count: number }>>`
+            SELECT count(*)::int AS count
+            FROM pg_locks
+            WHERE pid = ${pidB} AND NOT granted
+          `;
+          return activity &&
+            activity.waitEventType === "Lock" &&
+            activity.blockers.includes(pidA) &&
+            activity.query.includes("grant_applications") &&
+            activity.query.includes("FOR UPDATE") &&
+            ungranted.count > 0
+            ? true
+            : null;
+        },
+        OBSERVATION_TIMEOUT_MS,
+        "B to wait on A's application-row lock",
+      );
+
+      gateA.resolve();
+      const [settledA, settledB] = await withTimeout(
+        Promise.all([resultA, resultB]),
+        SETTLE_TIMEOUT_MS,
+        "both dismissal requests to settle",
+      );
+      assert.equal(settledA.status, "fulfilled");
+      assert.equal(settledB.status, "fulfilled");
+
+      const dismissals = await observer.alertDismissal.findMany({
+        where: {
+          assignmentEpisodeId: fixture.assignmentEpisodeId,
+          programOfficerId: fixture.programOfficerId,
+          dismissedRevision: fixture.dueDateRevision,
+        },
+        select: { programOfficerId: true, dismissedRevision: true },
+      });
+      assert.deepEqual(dismissals, [
+        {
+          programOfficerId: fixture.programOfficerId,
+          dismissedRevision: fixture.dueDateRevision,
+        },
+      ]);
+    } catch (error) {
+      primaryFailure = error;
+      hasPrimaryFailure = true;
+    } finally {
+      gateA.resolve();
+      const pendingRequests = [resultA, resultB].filter(
+        (result): result is Promise<Settled<unknown>> => result !== undefined,
+      );
+      await attemptCleanup("settle dismissal requests before disconnect", () =>
+        withTimeout(
+          Promise.all(pendingRequests),
+          SETTLE_TIMEOUT_MS,
+          "dismissal transactions to settle during cleanup",
+        ),
+      );
+      await Promise.all(
+        clients.map((client, index) =>
+          attemptCleanup(`disconnect client ${index}`, () =>
+            withTimeout(
+              client.$disconnect(),
+              DISCONNECT_TIMEOUT_MS,
+              `disconnect client ${index}`,
+            ),
+          ),
+        ),
+      );
+      await attemptCleanup("settle dismissal requests after disconnect", () =>
+        withTimeout(
+          Promise.all(pendingRequests),
+          DISCONNECT_TIMEOUT_MS,
+          "dismissal transactions to settle after disconnect",
+        ),
+      );
+    }
+
+    for (const failure of cleanupFailures) {
+      const errorName =
+        failure.error instanceof Error ? failure.error.name : typeof failure.error;
+      t.diagnostic(`Cleanup step "${failure.operation}" failed (${errorName}).`);
+    }
+    if (hasPrimaryFailure) {
+      throw primaryFailure;
+    }
+    if (cleanupFailures.length > 0) {
+      throw new Error(
+        `R10 dismissal test cleanup failed in ${cleanupFailures.length} step(s); see diagnostics.`,
+      );
+    }
   },
 );

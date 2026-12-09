@@ -93,10 +93,20 @@ export type AssignmentRemovalData = {
   removedAt: string;
 };
 
+export type AssignmentAlertDismissalData = {
+  assignmentEpisodeId: string;
+  programOfficerId: string;
+  dismissedRevision: number;
+};
+
 export interface AssignmentTransaction
   extends ApplicationLifecycleTransaction,
     ReviewerConflictTransaction {
   findUser(id: string): Promise<AssignmentUser | null>;
+  findOwnedAssignmentForDismissal(
+    assignmentEpisodeId: string,
+    programOfficerId: string,
+  ): Promise<OwnedAssignmentDueDateRecord | null>;
   findOwnedAssignment(
     applicationId: string,
     assignmentEpisodeId: string,
@@ -119,12 +129,22 @@ export interface AssignmentTransaction
   createAssignmentRemovalTimelineEvent(
     event: AssignmentRemovalTimelineEvent,
   ): Promise<void>;
+  createAlertDismissal(data: AssignmentAlertDismissalData): Promise<void>;
 }
 
 export type ReviewerOption = {
   id: string;
   displayName: string;
   activeAssignmentCount: number;
+};
+
+export type OverdueAssignmentAlert = {
+  assignmentEpisodeId: string;
+  applicationId: string;
+  organizationName: string;
+  reviewerName: string;
+  dueDate: string;
+  dueDateRevision: number;
 };
 
 export interface AssignmentRepository {
@@ -135,6 +155,10 @@ export interface AssignmentRepository {
     applicationId: string,
     programOfficerId: string,
   ): Promise<AssignmentRecord[] | null>;
+  listOverdueAssignmentAlerts(
+    programOfficerId: string,
+    currentUtcDate: string,
+  ): Promise<OverdueAssignmentAlert[]>;
   transaction<T>(
     work: (transaction: AssignmentTransaction) => Promise<T>,
   ): Promise<T>;
@@ -202,6 +226,22 @@ export class AssignmentNotActiveError extends Error {
   constructor() {
     super("Only active assignments can have their due date changed.");
     this.name = "AssignmentNotActiveError";
+  }
+}
+
+export class AssignmentNotOverdueError extends Error {
+  constructor() {
+    super("Only overdue assignments can have alerts dismissed.");
+    this.name = "AssignmentNotOverdueError";
+  }
+}
+
+export class AssignmentNotDismissibleError extends Error {
+  constructor() {
+    super(
+      "Only active assignments on non-archived applications can have overdue alerts dismissed.",
+    );
+    this.name = "AssignmentNotDismissibleError";
   }
 }
 
@@ -387,7 +427,7 @@ export function createAssignmentService(
       assertAssignmentIdentifier(programOfficerId, "programOfficerId");
       assertAssignmentIdentifier(applicationId, "applicationId");
       assertAssignmentIdentifier(assignmentEpisodeId, "assignmentEpisodeId");
-      const parsedInput = parseUpdateAssignmentDueDateInput(input, now());
+      const parsedInput = parseUpdateAssignmentDueDateInput(input);
 
       return repository.transaction(async (transaction) => {
         await transaction.lockApplication(applicationId);
@@ -413,10 +453,7 @@ export function createAssignmentService(
           throw new AssignmentNotActiveError();
         }
 
-        const validatedInput = parseUpdateAssignmentDueDateInput(
-          parsedInput,
-          now(),
-        );
+        const validatedInput = parseUpdateAssignmentDueDateInput(parsedInput);
         if (validatedInput.dueDate === assignment.dueDate) {
           return toAssignmentRecord(assignment);
         }
@@ -522,6 +559,78 @@ export function createAssignmentService(
         applicationId,
         programOfficerId,
       );
+    },
+
+    async listOverdueAssignmentAlerts(
+      programOfficerId: string,
+    ): Promise<OverdueAssignmentAlert[]> {
+      assertAssignmentIdentifier(programOfficerId, "programOfficerId");
+      if (!isActiveProgramOfficer(await repository.findUser(programOfficerId))) {
+        throw new ProgramOfficerRequiredError();
+      }
+
+      const currentUtcDate = now().toISOString().slice(0, 10);
+      return repository.listOverdueAssignmentAlerts(
+        programOfficerId,
+        currentUtcDate,
+      );
+    },
+
+    dismissOverdueAssignmentAlert(
+      programOfficerId: string,
+      assignmentEpisodeId: string,
+    ): Promise<void> {
+      assertAssignmentIdentifier(programOfficerId, "programOfficerId");
+      assertAssignmentIdentifier(assignmentEpisodeId, "assignmentEpisodeId");
+
+      return repository.transaction(async (transaction) => {
+        if (!isActiveProgramOfficer(await transaction.findUser(programOfficerId))) {
+          throw new ProgramOfficerRequiredError();
+        }
+
+        const initialAssignment =
+          await transaction.findOwnedAssignmentForDismissal(
+            assignmentEpisodeId,
+            programOfficerId,
+          );
+        if (!initialAssignment) {
+          throw new AssignmentNotFoundError();
+        }
+
+        await transaction.lockApplication(initialAssignment.applicationId);
+
+        if (!isActiveProgramOfficer(await transaction.findUser(programOfficerId))) {
+          throw new ProgramOfficerRequiredError();
+        }
+
+        const assignment = await transaction.findOwnedAssignmentForDismissal(
+          assignmentEpisodeId,
+          programOfficerId,
+        );
+        if (!assignment) {
+          throw new AssignmentNotFoundError();
+        }
+
+        await transaction.lockReviewer(assignment.reviewerId);
+        if (
+          assignment.applicationArchivedAt !== null ||
+          assignment.removedAt !== null ||
+          assignment.completedAt !== null
+        ) {
+          throw new AssignmentNotDismissibleError();
+        }
+
+        const currentUtcDate = now().toISOString().slice(0, 10);
+        if (assignment.dueDate >= currentUtcDate) {
+          throw new AssignmentNotOverdueError();
+        }
+
+        await transaction.createAlertDismissal({
+          assignmentEpisodeId,
+          programOfficerId,
+          dismissedRevision: assignment.dueDateRevision,
+        });
+      });
     },
   };
 }

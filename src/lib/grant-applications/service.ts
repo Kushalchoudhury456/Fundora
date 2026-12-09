@@ -126,6 +126,7 @@ export interface ApplicationRepository {
   listApplications(
     ownerId: string,
     query: ApplicationListQuery,
+    currentUtcDate: string,
   ): Promise<{ applications: GrantApplicationSummary[]; total: number }>;
   findOwnedApplication(
     id: string,
@@ -296,7 +297,10 @@ function updateChanges(
   return { patch: changed, changedFields, changes };
 }
 
-export function createApplicationService(repository: ApplicationRepository) {
+export function createApplicationService(
+  repository: ApplicationRepository,
+  now: () => Date = () => new Date(),
+) {
   return {
     listFundingRounds: () => repository.listFundingRounds(),
 
@@ -307,6 +311,7 @@ export function createApplicationService(repository: ApplicationRepository) {
       const { applications, total } = await repository.listApplications(
         ownerId,
         query,
+        now().toISOString().slice(0, 10),
       );
       return {
         applications,

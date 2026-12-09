@@ -1,5 +1,6 @@
 import "server-only";
 
+import { unstable_rethrow } from "next/navigation";
 import {
   authErrorResponse,
   type AuthenticatedUser,
@@ -14,8 +15,10 @@ import {
   ArchivedApplicationAssignmentError,
   ApplicationNotAssignableError,
   AssignmentDueDateUpdateConflictError,
+  AssignmentNotDismissibleError,
   AssignmentNotActiveError,
   AssignmentNotFoundError,
+  AssignmentNotOverdueError,
   AssignmentNotRemovableError,
   AssignmentRemovalConflictError,
   DuplicateActiveAssignmentError,
@@ -23,6 +26,7 @@ import {
   ReviewerAssignmentCapacityError,
   ReviewerNotEligibleError,
   type AssignmentRecord,
+  type OverdueAssignmentAlert,
 } from "./service";
 import {
   assertAssignmentIdentifier,
@@ -45,6 +49,9 @@ export type AssignmentHandlerService = {
     programOfficerId: string,
     applicationId: string,
   ) => Promise<AssignmentRecord[] | null>;
+  listOverdueAssignmentAlerts: (
+    programOfficerId: string,
+  ) => Promise<OverdueAssignmentAlert[]>;
   updateAssignmentDueDate: (
     programOfficerId: string,
     applicationId: string,
@@ -56,6 +63,10 @@ export type AssignmentHandlerService = {
     applicationId: string,
     assignmentEpisodeId: string,
   ) => Promise<AssignmentRecord>;
+  dismissOverdueAssignmentAlert: (
+    programOfficerId: string,
+    assignmentEpisodeId: string,
+  ) => Promise<void>;
 };
 
 export type AssignmentDiagnostic = {
@@ -196,6 +207,10 @@ type AssignmentRouteContext = {
   params: Promise<{ applicationId: string; assignmentEpisodeId: string }>;
 };
 
+type AlertDismissalRouteContext = {
+  params: Promise<{ assignmentEpisodeId: string }>;
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -232,6 +247,8 @@ function getErrorResponse(error: unknown): Response | null {
     error instanceof ReviewerAssignmentCapacityError ||
     error instanceof ReviewerNotEligibleError ||
     error instanceof AssignmentNotActiveError ||
+    error instanceof AssignmentNotDismissibleError ||
+    error instanceof AssignmentNotOverdueError ||
     error instanceof AssignmentNotRemovableError ||
     error instanceof AssignmentDueDateUpdateConflictError ||
     error instanceof AssignmentRemovalConflictError
@@ -305,6 +322,7 @@ export function createAssignmentHandlers(
       const user = await dependencies.requireProgramOfficer();
       return await action(user);
     } catch (error) {
+      unstable_rethrow(error);
       const authentication = authErrorResponse(error);
       if (authentication) {
         return jsonResponse(
@@ -350,6 +368,14 @@ export function createAssignmentHandlers(
         return assignments
           ? jsonResponse({ assignments })
           : jsonResponse({ error: "Application not found." }, 404);
+      });
+    },
+
+    listOverdueAssignmentAlerts(): Promise<Response> {
+      return handle("listOverdueAssignmentAlerts", async (user) => {
+        const alerts =
+          await dependencies.service.listOverdueAssignmentAlerts(user.id);
+        return jsonResponse({ alerts });
       });
     },
 
@@ -436,6 +462,31 @@ export function createAssignmentHandlers(
           assignmentEpisodeId,
         );
         return jsonResponse({ assignment });
+      });
+    },
+
+    dismissOverdueAssignmentAlert(
+      request: Request,
+      context: AlertDismissalRouteContext,
+    ): Promise<Response> {
+      return handle("dismissOverdueAssignmentAlert", async (user) => {
+        const originError = requireSameOrigin(request);
+        if (originError) {
+          return originError;
+        }
+
+        const { assignmentEpisodeId: rawAssignmentId } = await context.params;
+        const assignmentEpisodeId = parseAssignmentId(rawAssignmentId);
+        const bodyError = await validateEmptyActionBody(request);
+        if (bodyError) {
+          return bodyError;
+        }
+
+        await dependencies.service.dismissOverdueAssignmentAlert(
+          user.id,
+          assignmentEpisodeId,
+        );
+        return jsonResponse({ success: true });
       });
     },
   };

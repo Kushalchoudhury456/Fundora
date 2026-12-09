@@ -177,6 +177,8 @@ test("defaults list filters and parses bounded pagination and valid filters", ()
       search: "",
       fundingRoundId: undefined,
       status: undefined,
+      programOfficerId: undefined,
+      overdue: false,
       view: "active",
       sort: "createdAt",
       direction: "desc",
@@ -191,6 +193,8 @@ test("defaults list filters and parses bounded pagination and valid filters", ()
         search: "  green  ",
         fundingRoundId: validInput.fundingRoundId,
         status: ApplicationStatus.UNDER_REVIEW,
+        programOfficerId: "00000000-0000-4000-8000-000000000010",
+        overdue: "true",
         view: "archived",
       }),
     ),
@@ -200,11 +204,31 @@ test("defaults list filters and parses bounded pagination and valid filters", ()
       search: "green",
       fundingRoundId: validInput.fundingRoundId,
       status: ApplicationStatus.UNDER_REVIEW,
+      programOfficerId: "00000000-0000-4000-8000-000000000010",
+      overdue: true,
       view: "archived",
       sort: "createdAt",
       direction: "desc",
     },
   );
+});
+
+test("accepts empty optional filters submitted by the applications form", () => {
+  const query = parseApplicationListQuery(
+    new URLSearchParams({
+      search: "",
+      fundingRoundId: "",
+      status: "",
+      programOfficerId: "",
+      overdue: "true",
+    }),
+  );
+
+  assert.equal(query.search, "");
+  assert.equal(query.fundingRoundId, undefined);
+  assert.equal(query.status, undefined);
+  assert.equal(query.programOfficerId, undefined);
+  assert.equal(query.overdue, true);
 });
 
 test("accepts every allowlisted sort field in both directions", () => {
@@ -271,6 +295,9 @@ test("rejects malformed, duplicate, excessive, and unsupported list filters", ()
     "page=0",
     "pageSize=101",
     `fundingRoundId=${validInput.fundingRoundId}&status=MADE_UP`,
+    "programOfficerId=not-a-uuid",
+    "overdue=yes",
+    "overdue=true&overdue=false",
     `${"a".repeat(101)}=x`,
     "view=all",
     "page=1&page=2",

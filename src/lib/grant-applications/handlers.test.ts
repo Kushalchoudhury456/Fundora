@@ -33,6 +33,7 @@ const user: AuthenticatedUser = {
   displayName: "Program Officer",
   role: UserRole.PROGRAM_OFFICER,
 };
+const otherActorId = "00000000-0000-4000-8000-000000000011";
 const application: GrantApplicationRecord = {
   id: "00000000-0000-4000-8000-000000000020",
   organizationName: "Green Future Foundation",
@@ -268,7 +269,7 @@ test("lists with server-validated filters and rejects invalid pagination", async
   const { handlers, calls } = makeHandlers();
   const response = await handlers.list(
     request(
-      "/api/applications?page=2&pageSize=10&view=archived&search=green&status=SUBMITTED&sort=amountRequested&direction=asc",
+      `/api/applications?page=2&pageSize=10&view=archived&search=green&status=SUBMITTED&sort=amountRequested&direction=asc&programOfficerId=${otherActorId}&overdue=true`,
       "GET",
     ),
   );
@@ -277,6 +278,9 @@ test("lists with server-validated filters and rejects invalid pagination", async
   );
   const invalidSort = await handlers.list(
     request("/api/applications?sort=ownerId&direction=sideways", "GET"),
+  );
+  const invalidOverdue = await handlers.list(
+    request("/api/applications?overdue=maybe", "GET"),
   );
 
   assert.equal(response.status, 200);
@@ -287,12 +291,15 @@ test("lists with server-validated filters and rejects invalid pagination", async
     search: "green",
     fundingRoundId: undefined,
     status: ApplicationStatus.SUBMITTED,
+    programOfficerId: otherActorId,
+    overdue: true,
     view: "archived",
     sort: "amountRequested",
     direction: "asc",
   });
   assert.equal(invalid.status, 400);
   assert.equal(invalidSort.status, 400);
+  assert.equal(invalidOverdue.status, 400);
 });
 
 test("returns 404 for inaccessible applications and rejects malformed IDs", async () => {

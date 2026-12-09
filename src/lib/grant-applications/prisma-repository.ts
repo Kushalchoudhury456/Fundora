@@ -12,6 +12,7 @@ import type {
   GrantApplicationRecord,
   GrantApplicationSummary,
 } from "./service";
+import { buildApplicationListWhere } from "./list-query";
 import { buildApplicationOrderBy } from "./list-order";
 import type {
   ApplicationListQuery,
@@ -239,19 +240,9 @@ export const applicationRepository: ApplicationRepository = {
   async listApplications(
     ownerId: string,
     query: ApplicationListQuery,
+    currentUtcDate: string,
   ): Promise<{ applications: GrantApplicationSummary[]; total: number }> {
-    const where = {
-      ownerId,
-      archivedAt: query.view === "active" ? null : { not: null },
-      ...(query.status && { status: query.status }),
-      ...(query.fundingRoundId && { fundingRoundId: query.fundingRoundId }),
-      ...(query.search && {
-        OR: [
-          { organizationName: { contains: query.search, mode: "insensitive" as const } },
-          { contactEmail: { contains: query.search, mode: "insensitive" as const } },
-        ],
-      }),
-    };
+    const where = buildApplicationListWhere(ownerId, query, currentUtcDate);
     const [applications, total] = await prisma.$transaction([
       prisma.grantApplication.findMany({
         where,

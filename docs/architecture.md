@@ -20,7 +20,17 @@ visibility, the tested assigned and unassigned Reviewer cases, and the Load Olde
 authorized and tested unauthorized Reviewer cases returned HTTP 200 and 404 respectively. Not
 every authorization scenario has been tested. `npx tsc --noEmit`, `npm run lint`, `npm run build`,
 and `git diff --check` passed. The disposable Neon branch was deleted and the normal development
-environment restored. R9 implementation and verification are complete; R10 has not started.
+environment restored. R9 implementation and verification are complete. R10 follows the revised
+DEC-002 policy: archiving preserves assignments, episodes, reviews, due-date revisions and
+dismissal records, while archived applications are excluded from overdue-alert retrieval and
+dismissal requests for them are rejected. Restoring an overdue assignment makes it eligible again
+unless the same Program Officer dismissed that due-date revision; a new revision can become
+eligible. The two targeted Neon integration tests passed (2 passed, 0 failed, 0 skipped), and the
+dedicated concurrent-dismissal Neon test passed (1 passed, 0 failed, 0 skipped). Automated UI
+tests cover alert-list and navigation-badge refresh. Manual browser verification confirmed alert
+suppression on archive, eligibility after restoration when the revision was not dismissed,
+dismissal persistence through archive and restore for the same revision, eligibility after a new
+overdue due-date revision, and preservation of assignment and completed-review history.
 Accepted policies are recorded in
 [decisions.md](decisions.md).
 
@@ -35,7 +45,9 @@ Accepted policies are recorded in
 - **Neon PostgreSQL:** the additive notification migration has been deployed and Prisma reports
   the migration history up to date.
 - **Browser:** the shared dashboard provides application management, reviewer review forms,
-  completed reviews, a Program Officer notification section, and an owner-facing status control.
+  completed reviews, Program Officer conflict notifications and overdue-alert navigation, and an
+  owner-facing status control. The overdue-alert page uses the existing GET/POST APIs and shared
+  no-store alert state for its navigation badge and dismissal flow.
 - **R7 assignment and export:** Program Officers can assign up to five reviewers across eligible
   applications in a selected round, and download an owner-scoped CSV of completed reviews with an
   optional round filter.
@@ -144,7 +156,8 @@ The transaction-bound contract is:
 4. While still holding the application lock, lock the reviewer row with the shared reviewer-lock
    contract. Due-date changes and removals use this same application-then-reviewer order.
 5. On creation, check conflicts, duplicate/current assignment, and count only assignment episodes
-   where `removedAt IS NULL AND completedAt IS NULL`. Archived applications count under DEC-002.
+   where `removedAt IS NULL AND completedAt IS NULL`. Archived applications still count under
+   DEC-002; alert eligibility is separate and excludes archived applications.
 6. On creation, create the assignment episode and append `REVIEWER_ASSIGNED` atomically. On a
    due-date change, require an active episode on an unarchived application, increment
    `dueDateRevision`, and append `DUE_DATE_CHANGED` with the previous and new date in the same
@@ -176,13 +189,24 @@ check is not implemented in the schema; the partial unique index remains a custo
 | 7. Bulk assignment and CSV export | **Complete and verified.** See the R7 workflow above for limits, independent pair transactions, safeguards, timeline events, owner-scoped CSV behavior, and verification evidence. |
 | 8. Dashboard analytics | **Implemented; dedicated live database verification passed.** The one-test development Neon integration run verified actual aggregates, cross-owner isolation, rollback, and fixture cleanup. Screenshots reviewed the dashboard's four KPIs, status and funding-round breakdowns, and eight weekly buckets. In an authenticated Reviewer session, direct navigation to `/program-officer/analytics` redirected to Reviewer Overview. This verifies that tested access restriction, not every possible role or authorization scenario. |
 | 9. Timeline and comments | **Implemented and verified.** The authenticated API and shared timeline component are integrated into both detail pages. Owner access includes archived applications; Reviewer access reuses active-assignment and COI eligibility checks on reads and rechecks during transactional comment writes. Five allowlisted event types are projected without raw event payloads or internal IDs in display events, and pages use `(createdAt DESC, id DESC)` keyset pagination. Cursors use versioned AES-256-GCM with a random nonce and application/order-bound authenticated data; the deployment must provide the same 32-byte base64url `APPLICATION_TIMELINE_CURSOR_ENCRYPTION_KEY` on every app instance. Five focused test suites reported 39 passed, 0 failed, 0 skipped; the full database-independent regression reported 342 total, 321 passed, 0 failed, and 21 skipped. Real PostgreSQL pagination verification on a disposable Neon branch passed 13 checks. The PostgreSQL append-only integration test passed (1 passed, 0 failed, 0 skipped); UPDATE and DELETE were rejected and rollback verified, but TRUNCATE was not tested. Browser verification covered rendering, comment validation/submission/persistence, shared visibility, the tested assigned (HTTP 200) and unassigned (HTTP 404) Reviewer cases, and the Load Older action; not every authorization scenario was tested. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` passed. The disposable Neon branch was deleted and the normal development environment restored. |
-| 10. Overdue alerts and dismissal | Due-date revision and dismissal models exist; alert query, badge, UI, and end-to-end behavior are pending. |
+| 10. Overdue alerts and dismissal | **Implemented and manually browser-verified.** Owner-scoped retrieval excludes archived applications; archived dismissal requests are rejected; restoration makes an overdue assignment eligible subject to the same-owner, same-revision dismissal; a new due-date revision can become eligible. GET/POST APIs, the Program Officer alert page, and navigation badge/count are implemented. Automated evidence includes focused UI tests for archive/restore list and badge refresh, two targeted Neon integration tests (2 passed, 0 failed, 0 skipped), and the concurrent-dismissal Neon test (1 passed, 0 failed, 0 skipped). Manual verification confirmed the archive/restore, dismissal, new due-date revision, and history-preservation behavior. |
+
+**R6 Program Officer filter verification — December 9, 2026:** I verified the overdue-review
+filter, self-only Program Officer filter, foreign-owner isolation, combined search/round/status/
+owner/overdue/sort filters, and pagination totals in the browser. The overdue filter returned
+three applications, each with an active incomplete assignment due before the current UTC date.
+With page size 1, all three remained counted across three alphabetically sorted pages. An empty
+funding-round value submitted by the form initially caused validation to reject all filters; I
+fixed the parser to treat the empty optional value as omitted, then repeated the combined-filter
+and pagination checks successfully.
 
 ## Accepted behavior and pending safeguards
 
 - **Archive (DEC-002, DEC-012):** archive hides applications from general default views, but does
   not cancel assignments. Reviewers retain access to their existing assigned work; active,
-  incomplete archived assignments count toward capacity and can appear as Archived overdue alerts.
+  incomplete archived assignments count toward capacity, but archived applications are excluded
+  from Program Officer overdue alerts. Restoration can make an overdue assignment eligible again,
+  subject to its existing revision-specific dismissal.
 - **Conflict (DEC-001):** a conflict removes an incomplete assignment, preserves the episode and
   draft, blocks reviewer access, and notifies the PO through the transactional in-app notification
   model. A completed review and assignment episode remain untouched.
@@ -208,4 +232,8 @@ the authenticated server-rendered application detail page because no reviewer-di
 service exists. Reviewer due dates were already displayed in reviewer assignment list and detail
 views. The `DUE_DATE_CHANGED` migration is applied on the development Neon branch, and live due-date
 update and persistence were verified in the browser.
-Live removal-concurrency verification was completed on December 8, 2026 by the opt-in test on the disposable `fundora-r5-concurrency-test` Neon branch (1 passed, 0 failed, 0 skipped); the test and its package script were committed and pushed in `2bb6b50 test(r5): verify concurrent assignment removal`. The separate manual DELETE request fix (the frontend now sends an explicit empty JSON object) and its related tests and documentation are committed and pushed in `d4196b7 fix(assignments): send empty JSON body on removal`. The R5 diagnostic commit `54af042` is pushed. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch needed to be deleted afterwards; I deleted it on December 8, 2026 and verified in the Neon console that only the `production` and `development` branches remained. R5 is complete; R6 is implemented and verified (see the requirement table); R7 is implemented and verified; R8 implementation, dedicated live database verification, dashboard screenshot review, and the tested Reviewer direct-access restriction are complete. The Reviewer check verified that direct navigation to `/program-officer/analytics` redirected to Reviewer Overview; it does not establish that every role or authorization scenario has been tested. R9 implementation and verification are complete, and DEC-010 was formally accepted on December 9, 2026. Five focused suites reported 39 passed, 0 failed, 0 skipped; the full database-independent regression reported 342 total, 321 passed, 0 failed, 21 skipped; real PostgreSQL pagination verification passed 13 checks; browser verification included the Load Older action; and TypeScript, lint, build, and diff checks passed. Not every authorization scenario or TRUNCATE behavior was tested. R10 has not started.
+Live removal-concurrency verification was completed on December 8, 2026 by the opt-in test on the disposable `fundora-r5-concurrency-test` Neon branch (1 passed, 0 failed, 0 skipped); the test and its package script were committed and pushed in `2bb6b50 test(r5): verify concurrent assignment removal`. The separate manual DELETE request fix (the frontend now sends an explicit empty JSON object) and its related tests and documentation are committed and pushed in `d4196b7 fix(assignments): send empty JSON body on removal`. The R5 diagnostic commit `54af042` is pushed. The test intentionally committed fixture records to that branch because append-only history prevents row cleanup, so the branch needed to be deleted afterwards; I deleted it on December 8, 2026 and verified in the Neon console that only the `production` and `development` branches remained. R5 is complete; R6 is implemented and verified (see the requirement table); R7 is implemented and verified; R8 implementation, dedicated live database verification, dashboard screenshot review, and the tested Reviewer direct-access restriction are complete. The Reviewer check verified that direct navigation to `/program-officer/analytics` redirected to Reviewer Overview; it does not establish that every role or authorization scenario has been tested. R9 implementation and verification are complete, and DEC-010 was formally accepted on December 9, 2026. Five focused suites reported 39 passed, 0 failed, 0 skipped; the full database-independent regression reported 342 total, 321 passed, 0 failed, 21 skipped; real PostgreSQL pagination verification passed 13 checks; browser verification included the Load Older action; and TypeScript, lint, build, and diff checks passed. Not every authorization scenario or TRUNCATE behavior was tested. R10 backend/API and frontend implementation follows the revised DEC-002 policy. The targeted
+Neon integration tests and dedicated concurrent-dismissal test passed. Automated UI tests cover
+alert-list and navigation-badge refresh. Manual browser verification confirmed the revised
+archive/restore flow, revision-specific dismissal behavior, and preservation of assignment and
+completed-review history.

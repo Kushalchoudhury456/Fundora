@@ -41,15 +41,58 @@ const query: ApplicationListQuery = {
   page: 1,
   pageSize: 25,
   search: "",
+  programOfficerId: undefined,
+  overdue: false,
   view: "active",
   sort: "createdAt",
   direction: "desc",
 };
 
+const currentProgramOfficer = {
+  id: "00000000-0000-4000-8000-000000000010",
+  displayName: "Program Officer",
+};
+
 test("application cards and table display requested amounts in USD", () => {
   const html = renderToStaticMarkup(
-    <GrantApplicationList result={result} fundingRounds={[fundingRound]} query={query} />,
+    <GrantApplicationList
+      result={result}
+      fundingRounds={[fundingRound]}
+      currentProgramOfficer={currentProgramOfficer}
+      query={query}
+    />,
   );
 
   assert.equal((html.match(/\$12,345\.89/g) ?? []).length, 2);
+});
+
+test("exposes owner and overdue filters and preserves them in pagination links", () => {
+  const html = renderToStaticMarkup(
+    <GrantApplicationList
+      result={{
+        ...result,
+        pagination: { page: 1, pageSize: 10, total: 11, totalPages: 2 },
+      }}
+      fundingRounds={[fundingRound]}
+      currentProgramOfficer={currentProgramOfficer}
+      query={{
+        ...query,
+        pageSize: 10,
+        search: "green",
+        fundingRoundId: fundingRound.id,
+        status: ApplicationStatus.UNDER_REVIEW,
+        programOfficerId: currentProgramOfficer.id,
+        overdue: true,
+      }}
+    />,
+  );
+
+  assert.match(html, /name="programOfficerId"/);
+  assert.match(html, /Program Officer<\/option>/);
+  assert.match(html, /name="overdue"/);
+  assert.match(html, /Has overdue reviews/);
+  assert.match(html, /programOfficerId=00000000-0000-4000-8000-000000000010/);
+  assert.match(html, /overdue=true/);
+  assert.match(html, /fundingRoundId=00000000-0000-4000-8000-000000000001/);
+  assert.match(html, /status=UNDER_REVIEW/);
 });

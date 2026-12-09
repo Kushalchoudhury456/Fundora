@@ -526,3 +526,22 @@ The review found that the cursor encoder returns base64url-encoded JSON containi
 Focused cursor, repository, service, handler, and Reviewer eligibility tests reported 30 passed, 0 failed, 0 skipped. `npx tsc --noEmit`, targeted ESLint, and `git diff --check` passed. No database/integration tests were run. This remediation supersedes the earlier Stage 5 cursor finding; no database, migration, seed, staging, commit, or push operation occurred.
 
 **December 9, 2026 � R9 final verification and completion.** I completed the remaining R9 verification. The five focused suites (`validation.test.ts`, `service.test.ts`, `handlers.test.ts`, `prisma-repository.test.ts`, and `application-timeline.test.tsx`) reported 39 passed, 0 failed, and 0 skipped. The full database-independent regression suite reported 342 tests: 321 passed, 0 failed, and 21 skipped because database integration was disabled. Against a disposable Neon branch, I verified real PostgreSQL pagination with 13 passing checks, covering the 50-event first page, encrypted cursor boundary, remaining event, database ordering, and absence of duplicate events. Browser verification confirmed that the Program Officer and Reviewer timeline pagination works, including the Load Older action. `npx tsc --noEmit`, `npm run lint`, `npm run build`, and `git diff --check` all passed. The disposable Neon branch containing pagination fixtures was deleted, and the normal development environment was restored. No commit or push was performed. R9 implementation and verification are complete. I explicitly approved DEC-010 on December 9, 2026, and it is recorded as Accepted in `docs/decisions.md`.
+
+**December 9, 2026 — R10 concurrent-dismissal verification.** I ran the dedicated concurrent overdue-alert dismissal integration test against the disposable Neon branch `fundora-r10-concurrency-test` (parent `development`). The test used two independent Prisma clients and separate transactions to submit concurrent requests through the production service and repository. PostgreSQL lock observation verified that the second request was waiting on the first transaction before I allowed the first to proceed. Both requests succeeded, and the database contained exactly one dismissal record for the same assignment, Program Officer, and due-date revision.
+
+The test reported 1 test, 1 passed, 0 failed, 0 skipped, approximately 8.24 seconds, and exit code 0. I manually deleted the disposable branch after verification. `npx tsc --noEmit --incremental false` passed. `git diff --check` reported no whitespace errors; only existing CRLF/LF warnings appeared. I also manually verified normal and archived overdue-alert dismissal in the browser; the archived flow and refresh persistence are recorded in `docs/daily-progress-log.md`. These checks verify the recorded flows but do not complete the entire R10 requirement review; R10 remains in progress.
+
+**December 9, 2026 — R10 manual due-date revision acceptance verification.** As Luis Rivera,
+Program Officer, I opened Overdue Alerts and used the Fresh Start Family Center demo assignment
+for reviewer Amina Patel. Its original December 13, 2026 due date was changed to December 8, and
+the assignment appeared in the overdue list. After I dismissed it, refreshing kept it dismissed.
+Changing the due date again to December 7 made the alert reappear, and I verified that the Alerts
+navigation badge incremented correctly when it did. I restored December 13, 2026,
+then refreshed and confirmed that the alert was no longer overdue. I restored the demo record's
+original due date after testing.
+
+The acceptance flow demonstrated the user-visible effect of revision-specific dismissal: a
+dismissal remains effective for the due-date revision that was dismissed, while a later overdue
+date can surface a new alert; restoring a future date removes the alert from the overdue list.
+This is manual browser verification of this scenario only. It does not establish that all R10
+requirements are complete, and I am not claiming production deployment or a full regression run.
